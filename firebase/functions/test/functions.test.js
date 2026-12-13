@@ -100,25 +100,71 @@ test('2 reseñas aprobadas → sin cupón; la 3.ª de otro servicio → cupón d
   assert.ok(F.state.files.has(`publicReviews/${r3.reviewId}.png`));
 });
 
-test('3 reseñas del mismo servicio → sin cupón', async () => {
+test('3 reseñas del mismo servicio → la 3.ª aprobación genera el cupón', async () => {
   const u = F.addUser('u1'); const a = F.addUser('boss', { admin: true });
-  for (let i = 0; i < 3; i++) {
-    const r = await submit(u, 'u1', 'capital');
-    assert.equal((await approve(a, r.reviewId)).couponCode, null);
-  }
+  const ids = [];
+  for (let i = 0; i < 3; i++) ids.push((await submit(u, 'u1', 'capital')).reviewId);
+
+  assert.equal((await approve(a, ids[0])).couponCode, null, '1.ª aprobación: sin cupón');
+  assert.equal((await approve(a, ids[1])).couponCode, null, '2.ª aprobación: sin cupón');
+  const res = await approve(a, ids[2]);
+  assert.ok(res.couponCode, '3.ª aprobación: cupón generado');
+
+  const coupons = [...F.state.docs.entries()].filter(([p]) => p.startsWith('coupons/'));
+  assert.equal(coupons.length, 1, 'existe un único cupón');
+  const c = coupons[0][1];
+  assert.equal(c.code, res.couponCode);
+  assert.equal(c.discountPercent, 10);
+  assert.equal(c.uid, 'u1');
+  assert.deepEqual([...c.sourceReviewIds].sort(), [...ids].sort(), 'asociado a las tres reseñas');
+  for (const id of ids) assert.equal(F.state.docs.get('reviews/' + id).couponId, res.couponCode);
 });
 
 test('una reseña no genera dos cupones: después hacen falta 3 nuevas', async () => {
   const u = F.addUser('u1'); const a = F.addUser('boss', { admin: true });
-  for (const s of ['capital', 'murallas', 'items']) await approve(a, (await submit(u, 'u1', s)).reviewId);
-  let r = await approve(a, (await submit(u, 'u1', 'clanes')).reviewId);
-  assert.equal(r.couponCode, null, 'la 4.ª sola no basta');
-  r = await approve(a, (await submit(u, 'u1', 'cuentas')).reviewId);
-  assert.equal(r.couponCode, null);
-  F.state.docs.delete('rateLimits/review_u1'); // simula que pasó un día (límite: 5 reseñas/día)
-  r = await approve(a, (await submit(u, 'u1', 'bases_th')).reviewId);
-  assert.ok(r.couponCode, 'con 3 nuevas de servicios distintos sí');
-  assert.equal([...F.state.docs.keys()].filter(k => k.startsWith('coupons/')).length, 2);
+  const couponsNow = () => [...F.state.docs.entries()].filter(([p]) => p.startsWith('coupons/')).map(([, d]) => d);
+
+  // Primer cupón con 3 reseñas aprobadas
+  const firstIds = [];
+  let firstCode = null;
+  for (const s of ['capital', 'murallas', 'items']) {
+    const id = (await submit(u, 'u1', s)).reviewId;
+    firstIds.push(id);
+    firstCode = (await approve(a, id)).couponCode || firstCode;
+  }
+  assert.ok(firstCode, 'primer cupón generado');
+
+  // Mientras el primer cupón está activo, 3 reseñas nuevas NO generan un segundo cupón
+  F.state.docs.delete('rateLimits/review_u1'); // el backend limita a 5 reseñas/día: simula que pasó un día
+  const newIds = [];
+  for (const s of ['clanes', 'cuentas', 'bases_th']) {
+    const id = (await submit(u, 'u1', s)).reviewId;
+    newIds.push(id);
+    const r = await approve(a, id);
+    assert.equal(r.couponCode, null, 'con cupón activo no se emite otro');
+    assert.equal(r.rewardQueued, true, 'la reseña queda acumulada');
+    assert.equal(F.state.docs.get('reviews/' + id).couponId, null);
+  }
+  assert.equal(couponsNow().length, 1, 'sigue existiendo un solo cupón');
+
+  // Al canjear el primero (redeemCoupon, admin) se genera automáticamente el segundo
+  const red = await fn.redeemCoupon(F.req(a, { code: firstCode, note: 'compra verificada' }));
+  assert.equal(red.state, 'used');
+  assert.ok(red.nextCoupon, 'segundo cupón generado al canjear el primero');
+  assert.equal(F.state.docs.get('coupons/' + firstCode).status, 'used');
+
+  const all = couponsNow();
+  assert.equal(all.length, 2, 'exactamente dos cupones');
+  const first = all.find(c => c.code === firstCode);
+  const second = all.find(c => c.code === red.nextCoupon);
+  assert.deepEqual([...first.sourceReviewIds].sort(), [...firstIds].sort(), 'el 1.º usa sus 3 reseñas');
+  assert.deepEqual([...second.sourceReviewIds].sort(), [...newIds].sort(), 'el 2.º usa las 3 reseñas nuevas');
+  assert.equal(second.status, 'available');
+  assert.equal(second.discountPercent, 10);
+  for (const id of firstIds) assert.ok(!second.sourceReviewIds.includes(id), 'ninguna reseña del 1.º se reutiliza');
+  for (const id of firstIds) assert.equal(F.state.docs.get('reviews/' + id).couponId, firstCode);
+  for (const id of newIds) assert.equal(F.state.docs.get('reviews/' + id).couponId, red.nextCoupon);
+  assert.equal((await fn.verifyCoupon(F.req(a, { code: red.nextCoupon }))).state, 'valid');
 });
 
 test('reseñas rechazadas y pendientes no cuentan', async () => {
@@ -252,4 +298,82 @@ test('deshabilitar usuario: corta su acceso a las funciones; no se puede deshabi
   await rejectsWith(submit(u, 'u1', 'capital'), 'unauthenticated');
   await rejectsWith(fn.setUserDisabled(F.req(a, { uid: 'boss2', disabled: true, reason: 'x x x' })), 'failed-precondition');
   await rejectsWith(fn.setUserDisabled(F.req(a, { uid: 'boss', disabled: true, reason: 'x x x' })), 'failed-precondition');
+});
+
+/* ══════════ Reseñas del sistema anterior (formato de index1.html) ══════════ */
+function putLegacy(id, fields) {
+  // Exactamente lo que escribía el index1.html original: addDoc(reviews, { name, service, comment, ts, imageUrl })
+  F.state.docs.set('reviews/' + id, { ts: F.Timestamp.fromMillis(Date.UTC(2026, 3, 10)), imageUrl: null, ...fields });
+}
+const snapshotDocs = () => JSON.stringify([...F.state.docs.entries()].filter(([p]) => p.startsWith('reviews/')));
+
+test('legacy: aprobar una reseña antigua sin "status" la publica con sus datos originales, sin duplicar', async () => {
+  const a = F.addUser('boss', { admin: true });
+  const url = 'https://firebasestorage.googleapis.com/v0/b/x/o/reviews_images%2F1_a.jpg?alt=media&token=t';
+  putLegacy('OLD1', { name: 'ClasherPro', service: 'Subida de muros', comment: 'Muy rápido', imageUrl: url });
+  const before = F.state.docs.get('reviews/OLD1');
+  const res = await approve(a, 'OLD1');
+  assert.equal(res.couponCode, null);
+  assert.equal(res.rewardEligible, false);
+  const pub = F.state.docs.get('publicReviews/OLD1');        // mismo id que el original
+  assert.equal(pub.authorName, 'ClasherPro');
+  assert.equal(pub.opinion, 'Muy rápido');
+  assert.equal(pub.serviceName, 'Subida de muros');           // texto original
+  assert.equal(pub.serviceId, 'murallas');                    // agrupado en Maxeo de murallas
+  assert.equal(pub.imageUrl, url);                            // imagen original, sin copiar ni inventar
+  assert.equal(pub.legacy, true);
+  assert.equal(pub.createdAt.toMillis(), before.ts.toMillis()); // fecha original
+  const after = F.state.docs.get('reviews/OLD1');
+  for (const k of ['name', 'service', 'comment', 'imageUrl', 'ts']) assert.deepEqual(after[k], before[k], `campo ${k} intacto`);
+  assert.equal(after.status, 'approved');
+  assert.equal(after.createdAt.toMillis(), before.ts.toMillis());
+  assert.equal([...F.state.docs.keys()].filter(k => k.startsWith('reviews/')).length, 1, 'sin duplicados');
+  assert.equal([...F.state.docs.keys()].filter(k => k.startsWith('publicReviews/')).length, 1);
+  await rejectsWith(approve(a, 'OLD1'), 'failed-precondition');
+});
+
+test('legacy: sin imagen se puede aprobar tras revisión manual; no se inventa ninguna imagen', async () => {
+  const a = F.addUser('boss', { admin: true });
+  putLegacy('OLD2', { name: 'Ana', service: 'Algo raro', comment: 'Bien' });
+  await approve(a, 'OLD2');
+  const pub = F.state.docs.get('publicReviews/OLD2');
+  assert.equal(pub.imageUrl, null);
+  assert.equal(pub.imagePath, null);
+  assert.equal(pub.serviceId, null);                          // no reconocido → "Otros servicios"
+  assert.equal(pub.serviceName, 'Algo raro');
+});
+
+test('legacy: rechazar conserva el documento y sus campos; no se publica', async () => {
+  const a = F.addUser('boss', { admin: true });
+  putLegacy('OLD3', { name: 'Leo', service: 'Capital', comment: 'Spam' });
+  const before = F.state.docs.get('reviews/OLD3');
+  await fn.rejectReview(F.req(a, { reviewId: 'OLD3', reason: 'Sin prueba verificable' }));
+  const after = F.state.docs.get('reviews/OLD3');
+  assert.ok(after, 'no se borra');
+  for (const k of ['name', 'service', 'comment', 'ts']) assert.deepEqual(after[k], before[k]);
+  assert.equal(after.status, 'rejected');
+  assert.equal(after.legacy, true);
+  assert.equal(F.state.docs.has('publicReviews/OLD3'), false);
+});
+
+test('legacy: un usuario normal no puede aprobarlas', async () => {
+  const u = F.addUser('u1');
+  putLegacy('OLD4', { name: 'X', service: 'Capital', comment: 'Y' });
+  const before = snapshotDocs();
+  await rejectsWith(fn.approveReview(F.req(u, { reviewId: 'OLD4' })), 'permission-denied');
+  assert.equal(snapshotDocs(), before, 'nada cambia');
+});
+
+test('legacy: reseñas ya migradas con el script (status pending + legacy) también funcionan', async () => {
+  const a = F.addUser('boss', { admin: true });
+  putLegacy('OLD5', { name: 'Mia', service: 'Bases liga leyenda', comment: 'Top', status: 'pending', legacy: true, authorName: 'Mia', opinion: 'Top', serviceName: 'Bases liga leyenda', serviceId: null, createdAt: F.Timestamp.fromMillis(1) });
+  await approve(a, 'OLD5');
+  assert.equal(F.state.docs.get('publicReviews/OLD5').serviceId, 'liga_leyenda');
+});
+
+test('guessServiceId reconoce los servicios del texto libre antiguo', () => {
+  const { guessServiceId } = require('../src/services');
+  const cases = { 'Capital del clan': 'capital', 'Subida de Muros': 'murallas', 'Bases VIP nombre': 'bases_vip', 'Base Liga Legendaria': 'liga_leyenda',
+    'venta de cuenta th16': 'cuentas', 'Skins y runas': 'items', 'Bot para donar': 'bot_donaciones', 'Clan nivel 20': 'clanes', 'Diseño de base TH12': 'bases_th', '': null, 'Excelente': null };
+  for (const [t, id] of Object.entries(cases)) assert.equal(guessServiceId(t), id, t);
 });

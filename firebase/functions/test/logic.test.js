@@ -134,15 +134,18 @@ test('2 reseñas → sin cupón', () => {
   assert.equal(L.selectRewardReviews([rev('a', 'capital', 1), rev('b', 'murallas', 2)]), null);
 });
 
-test('3 reseñas del mismo servicio → sin cupón', () => {
-  assert.equal(L.selectRewardReviews([rev('a', 'capital', 1), rev('b', 'capital', 2), rev('c', 'capital', 3)]), null);
+test('3 reseñas del mismo servicio → se seleccionan las tres para el cupón', () => {
+  const sel = L.selectRewardReviews([rev('a', 'capital', 1), rev('b', 'capital', 2), rev('c', 'capital', 3)]);
+  assert.ok(sel, 'tres reseñas aprobadas del mismo servicio son suficientes');
+  assert.deepEqual(sel.map(r => r.id), ['a', 'b', 'c']);
+  assert.ok(sel.every(r => r.serviceId === 'capital'));
 });
 
-test('2 servicios + repetido → sin cupón; al llegar el 3.º servicio usa una por servicio (la más antigua)', () => {
+test('2 de capital + 1 de murallas ya son suficientes; se usan las 3 más antiguas', () => {
   const list = [rev('a', 'capital', 1), rev('b', 'capital', 2), rev('c', 'murallas', 3)];
-  assert.equal(L.selectRewardReviews(list), null);
-  const sel = L.selectRewardReviews([...list, rev('d', 'items', 4)]);
-  assert.deepEqual(sel.map(r => r.id), ['a', 'c', 'd']);
+  assert.deepEqual(L.selectRewardReviews(list).map(r => r.id), ['a', 'b', 'c']);
+  // Una 4.ª reseña más reciente no cambia la selección: se usan las 3 más antiguas
+  assert.deepEqual(L.selectRewardReviews([...list, rev('d', 'items', 4)]).map(r => r.id), ['a', 'b', 'c']);
 });
 
 test('pendientes, rechazadas, ya usadas, no elegibles y legacy no cuentan', () => {
