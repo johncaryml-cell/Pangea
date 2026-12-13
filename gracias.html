@@ -3,7 +3,7 @@
 <head>
 <meta charset="UTF-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-<title>¡Pago Confirmado! — Pangea Clasharch</title>
+<title>¡Pago Confirmado! — Clash Services</title>
 <link href="https://fonts.googleapis.com/css2?family=Luckiest+Guy&family=Bangers&family=Nunito:wght@400;600;700;900&display=swap" rel="stylesheet" />
 
 <style>
@@ -193,6 +193,21 @@ body::before {
   to   { opacity: 1; transform: translateY(0); }
 }
 
+/* ── CONSEJO DE RECOMPENSAS ── */
+.reward-tip {
+  font-size: .88rem; color: var(--textdim); line-height: 1.55;
+  background: #f5c51810; border: 1px dashed #f5c51866; border-radius: 10px;
+  padding: 12px 14px; margin: -14px 0 26px;
+  animation: fadeUp .5s ease .68s both;
+}
+.reward-tip strong { color: var(--gold2); }
+
+/* ── ACCESIBILIDAD: menos movimiento ── */
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after { animation-duration: .001ms !important; animation-iteration-count: 1 !important; transition-duration: .001ms !important; }
+  .confetti-wrap { display: none; }
+}
+
 /* ── RESPONSIVE ── */
 @media (max-width: 480px) {
   .card { padding: 36px 20px 30px; }
@@ -210,7 +225,7 @@ body::before {
   <span class="success-icon">🏆</span>
 
   <h1 class="title">¡PAGO CONFIRMADO!</h1>
-  <p class="subtitle">⚡ Transacción exitosa · Pangea Clasharch ⚡</p>
+  <p class="subtitle">⚡ Transacción exitosa · Clash Services ⚡</p>
 
   <!-- Caja: nombre del servicio leído desde URL -->
   <div class="product-box">
@@ -224,6 +239,11 @@ body::before {
     <strong>coordinar la entrega</strong> de tu pedido lo antes posible.
   </p>
 
+  <div class="reward-tip">
+    🎟️ Cuando recibas tu servicio, <strong>deja tu reseña con una imagen de prueba</strong>.
+    Con 3 reseñas aprobadas de 3 servicios diferentes obtienes un <strong>cupón del 10%</strong> para tu siguiente compra.
+  </div>
+
   <!-- BOTÓN GIGANTE WHATSAPP -->
   <a class="btn-wa" id="wa-btn" href="#" target="_blank" rel="noopener">
     <svg viewBox="0 0 24 24" fill="currentColor">
@@ -232,7 +252,8 @@ body::before {
     ENVIAR COMPROBANTE
   </a>
 
-  <a class="back-link" href="index.html">← Volver a la tienda</a>
+  <a class="back-link" href="index.html#referencias">⭐ Dejar una reseña</a>
+  <a class="back-link" href="index.html" style="margin-top:8px">← Volver a la tienda</a>
 
 </div>
 
@@ -247,8 +268,11 @@ const WA_NUMBER = "18295395068"; // +1 829-539-5068
 ════════════════════════════════════════ */
 const params      = new URLSearchParams(window.location.search);
 const rawService  = params.get("servicio") || "tu_pedido";
-// Reemplazar guiones bajos por espacios para mostrarlo bonito
-const serviceName = decodeURIComponent(rawService).replace(/_/g, " ");
+// Reemplazar guiones bajos por espacios; se limita la longitud y se quitan
+// caracteres de control (el texto se inserta con textContent, nunca como HTML).
+let serviceName;
+try { serviceName = decodeURIComponent(rawService); } catch (_) { serviceName = rawService; }
+serviceName = serviceName.replace(/_/g, " ").replace(/[\u0000-\u001F\u007F]/g, "").trim().slice(0, 80) || "tu pedido";
 
 // Mostrar en la caja del card
 document.getElementById("service-name").textContent = serviceName;
@@ -280,9 +304,11 @@ function spawnParticle() {
   el.addEventListener("animationend", () => el.remove());
 }
 
-// Lanzar 60 partículas en los primeros 2 segundos
-for (let i = 0; i < 60; i++) {
-  setTimeout(spawnParticle, i * 33);
+// Lanzar 60 partículas en los primeros 2 segundos (salvo si el usuario prefiere menos movimiento)
+if (!window.matchMedia("(prefers-reduced-motion: reduce)").matches) {
+  for (let i = 0; i < 60; i++) {
+    setTimeout(spawnParticle, i * 33);
+  }
 }
 </script>
 </body>

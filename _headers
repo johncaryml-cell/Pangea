@@ -1,0 +1,14 @@
+# Cabeceras de seguridad para Cloudflare Pages
+/*
+  X-Content-Type-Options: nosniff
+  Referrer-Policy: strict-origin-when-cross-origin
+  X-Frame-Options: SAMEORIGIN
+  Permissions-Policy: camera=(), microphone=(), geolocation=()
+
+# El código del backend se publica junto a la web (no contiene secretos),
+# pero no debe indexarse
+/firebase/*
+  X-Robots-Tag: noindex, nofollow
+
+/editor-visual.html
+  X-Robots-Tag: noindex, nofollow
