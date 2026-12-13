@@ -193,3 +193,28 @@ test('una prueba privada no se puede borrar ni sustituir (ni por su dueño)', as
   await assertFails(uploadBytes(ref(s, 'reviewProofs/alice/r1.png'), PNG, { contentType: 'image/png' }));
   await assertFails(deleteObject(ref(s, 'reviewProofs/alice/r1.png')));
 });
+
+/* ── Eliminación de reseñas: el registro deletedReviews solo lo lee el admin y nadie lo escribe ── */
+test('deletedReviews: solo el admin lo lee; nadie lo escribe ni lo borra desde el navegador', async () => {
+  await env.withSecurityRulesDisabled(async (ctx) => {
+    await setDoc(doc(ctx.firestore(), 'deletedReviews/d1'), { uid: 'alice', reason: 'prueba', previousStatus: 'approved' });
+  });
+  await assertSucceeds(getDoc(doc(admin(), 'deletedReviews/d1')));
+  await assertFails(getDoc(doc(alice(), 'deletedReviews/d1')));
+  await assertFails(getDoc(doc(anon(), 'deletedReviews/d1')));
+  for (const db of [alice(), admin(), anon()]) {
+    await assertFails(setDoc(doc(db, 'deletedReviews/d2'), { uid: 'alice' }));
+    await assertFails(updateDoc(doc(db, 'deletedReviews/d1'), { reason: 'x' }));
+    await assertFails(deleteDoc(doc(db, 'deletedReviews/d1')));
+  }
+});
+test('eliminar reseñas solo es posible con la Cloud Function: ni el admin borra reviews/publicReviews desde el navegador', async () => {
+  await env.withSecurityRulesDisabled(async (ctx) => {
+    await setDoc(doc(ctx.firestore(), 'reviews/rdel'), { uid: 'alice', status: 'approved', opinion: 'x' });
+    await setDoc(doc(ctx.firestore(), 'publicReviews/rdel'), { opinion: 'x' });
+  });
+  for (const db of [alice(), admin()]) {
+    await assertFails(deleteDoc(doc(db, 'reviews/rdel')));
+    await assertFails(deleteDoc(doc(db, 'publicReviews/rdel')));
+  }
+});

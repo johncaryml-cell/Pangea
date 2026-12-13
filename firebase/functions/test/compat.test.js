@@ -122,7 +122,7 @@ test('región y proyecto coherentes', () => {
 });
 
 test('las operaciones administrativas exigen el claim admin en el servidor', () => {
-  for (const fn of ['approveReview', 'rejectReview', 'verifyCoupon', 'redeemCoupon', 'invalidateCoupon', 'getUserInfo', 'setUserDisabled']) {
+  for (const fn of ['approveReview', 'rejectReview', 'deleteReview', 'verifyCoupon', 'redeemCoupon', 'invalidateCoupon', 'getUserInfo', 'setUserDisabled']) {
     const body = functionsSrc.slice(functionsSrc.indexOf('exports.' + fn));
     assert.match(body.slice(0, 400), /verifyCaller\(req, \{ admin: true/, fn);
   }

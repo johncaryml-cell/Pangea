@@ -21,6 +21,9 @@ let unsubPendingCount = null;
 let couponsCache = [];
 let couponFilter = 'all';
 let logsKind = 'admin';
+/** Última versión mostrada de cada reseña: el servidor comprueba que no cambió antes de eliminarla. */
+const shownReviews = new Map();
+const deletingReviews = new Set();
 
 const TABS = [
   ['reviews', '📝 Reseñas'],
@@ -68,6 +71,7 @@ async function onClick(e) {
     case 'approve': approve(id, a); break;
     case 'reject': reject(id, a, false); break;
     case 'unpublish': reject(id, a, true); break;
+    case 'delete-review': deleteReview(id, a); break;
     case 'cf': couponFilter = a.dataset.v; drawCouponTable(); break;
     case 'coupon-open': openCoupon(id); break;
     case 'coupon-search': searchCoupon(); break;
@@ -166,6 +170,7 @@ function reviewView(r) {
 }
 
 function adminReviewCard(raw) {
+  shownReviews.set(raw.id, raw);
   const r = reviewView(raw);
   const img = r.imagePath
     ? `<img class="proof" data-path="${escapeHtml(r.imagePath)}" alt="Prueba" data-zoom>`
@@ -200,6 +205,7 @@ function adminReviewCard(raw) {
             <button class="cs-btn cs-btn-ok cs-btn-sm" data-act="approve" data-id="${escapeHtml(r.id)}">✅ Aprobar</button>
             <button class="cs-btn cs-btn-danger cs-btn-sm" data-act="reject" data-id="${escapeHtml(r.id)}">✖ Rechazar</button>` : ''}
           ${r.status === 'approved' && !r.couponId ? `<button class="cs-btn cs-btn-ghost cs-btn-sm" data-act="unpublish" data-id="${escapeHtml(r.id)}">Retirar publicación</button>` : ''}
+          <button class="cs-btn cs-btn-danger cs-btn-sm" data-act="delete-review" data-id="${escapeHtml(r.id)}" ${deletingReviews.has(r.id) ? 'disabled' : ''}>🗑️ Eliminar reseña</button>
         </div>
       </div>
     </div>`;
@@ -229,6 +235,50 @@ async function reject(id, btn, unpublish) {
   busy(btn, true);
   try { await callFn('rejectReview', { reviewId: id, reason }); legacyCount = null; toast('Reseña rechazada.', 'info'); }
   catch (e) { toast(fnErrorMessage(e), 'err'); busy(btn, false); }
+}
+
+/**
+ * Eliminar reseña. La seguridad está en la Cloud Function deleteReview (claim admin,
+ * transacción, cupones protegidos). Aquí solo se pide confirmación con motivo, se envía
+ * el estado que se está viendo (si cambió, el servidor no elimina) y se evita el doble clic.
+ */
+async function deleteReview(id, btn) {
+  if (deletingReviews.has(id)) return;
+  const raw = shownReviews.get(id);
+  if (!raw) { toast('No se encontró la reseña en el panel. Recarga la página.', 'err'); return; }
+  const r = reviewView(raw);
+  const statusLabel = r.unreviewed ? 'antigua sin revisar' : ({ pending: 'pendiente', approved: 'publicada', rejected: 'rechazada' })[r.status] || r.status;
+  const notes = [
+    `Reseña de «${r.authorName}» · ${r.serviceName || r.serviceId || 'servicio no indicado'} · ${statusLabel} · ID ${id}.`,
+    'Se borrarán la reseña, su publicación y sus imágenes. Esta acción no se puede deshacer.',
+    r.couponId ? `Generó el cupón ${r.couponId}: el cupón NO se borra ni se modifica (si sigue activo, primero debes invalidarlo).` : '',
+    'No se generará ningún cupón nuevo. El motivo queda registrado.'
+  ].filter(Boolean).join(' ');
+  const reason = await openDialog({
+    title: '🗑️ Eliminar reseña',
+    message: notes,
+    input: { placeholder: 'Motivo de la eliminación (obligatorio)', required: true, minLength: 3, requiredMessage: 'Escribe un motivo (mín. 3 caracteres).' },
+    confirmText: 'Eliminar definitivamente', danger: true
+  });
+  if (!reason || deletingReviews.has(id)) return;
+  deletingReviews.add(id);
+  busy(btn, true);
+  try {
+    const res = await callFn('deleteReview', {
+      reviewId: id, reason,
+      expected: { uid: raw.uid ?? null, status: raw.status ?? null, couponId: raw.couponId ?? null }
+    });
+    legacyCount = null;
+    shownReviews.delete(id);
+    const extra = res.couponId ? ` El cupón ${res.couponId} se conserva como historial.` : '';
+    if (res.filesFailed) toast(`🗑️ Reseña eliminada, pero ${res.filesFailed} imagen(es) no se pudieron borrar (quedó anotado en el registro).${extra}`, 'info', 9000);
+    else toast(`🗑️ Reseña eliminada.${extra}`, 'ok', 7000);
+  } catch (e) {
+    toast('No se pudo eliminar: ' + fnErrorMessage(e), 'err', 9000);
+    busy(btn, false);
+  } finally {
+    deletingReviews.delete(id); // la lista se actualiza sola (onSnapshot) y la tarjeta desaparece
+  }
 }
 
 /* ══════════════ CUPONES ══════════════ */
@@ -296,7 +346,12 @@ async function openCoupon(code) {
     const st = couponState(c);
     const [cls, label] = STATE_LABEL[st];
     const [reviews, events] = await Promise.all([
-      Promise.all((c.sourceReviewIds || []).map(id => getDoc(doc(db, 'reviews', id)).then(s => s.exists() ? { id: s.id, ...s.data() } : { id, missing: true }))),
+      Promise.all((c.sourceReviewIds || []).map(async id => {
+        const s = await getDoc(doc(db, 'reviews', id));
+        if (s.exists()) return { id: s.id, ...s.data() };
+        const del = await getDoc(doc(db, 'deletedReviews', id)).catch(() => null);
+        return del && del.exists() ? { id, deleted: true, ...del.data() } : { id, missing: true };
+      })),
       getDocs(query(collection(db, 'couponEvents'), where('code', '==', code), orderBy('at', 'desc'), limit(50)))
     ]);
     box.innerHTML = `
@@ -318,6 +373,7 @@ async function openCoupon(code) {
         </div>
         <h4>Reseñas que generaron el cupón</h4>
         <div class="adm-kv">${reviews.map(r => r.missing ? `• <span class="mono">${escapeHtml(r.id)}</span> (no encontrada)` :
+          r.deleted ? `• 🗑️ <b>${escapeHtml(r.serviceName || r.serviceId || '')}</b> — ${escapeHtml(r.authorName || '')} <span class="mono" style="opacity:.6">${escapeHtml(r.id)}</span> · eliminada el ${fmtDate(r.deletedAt, true)} por ${escapeHtml(r.deletedByEmail || r.deletedBy || '')} — ${escapeHtml(r.reason || '')}` :
           `• <b>${escapeHtml(r.serviceName || r.serviceId)}</b> — ${escapeHtml(r.authorName)}: “${escapeHtml(String(r.opinion || '').slice(0, 90))}” <span class="mono" style="opacity:.6">${escapeHtml(r.id)}</span> · ${escapeHtml(r.status)}`).join('<br>')}</div>
         <h4>Historial</h4>
         <div class="adm-kv">${events.empty ? 'Sin eventos.' : events.docs.map(d => {
@@ -341,7 +397,7 @@ async function refreshAfterChange(code) {
   else if (document.getElementById('coupon-detail')) openCoupon(code);
 }
 
-const EVENT_LABEL = { created: '🎟️ Creado automáticamente', used: '✔ Marcado como utilizado', invalidated: '⛔ Invalidado', expired: '⌛ Caducado', redeem_rejected: '🚫 Intento de canje rechazado' };
+const EVENT_LABEL = { created: '🎟️ Creado automáticamente', used: '✔ Marcado como utilizado', invalidated: '⛔ Invalidado', expired: '⌛ Caducado', redeem_rejected: '🚫 Intento de canje rechazado', source_review_deleted: '🗑️ Una reseña de origen fue eliminada (el cupón no cambia)' };
 
 async function redeem(code, btn) {
   const note = await openDialog({
@@ -488,7 +544,7 @@ async function toggleUser(uid, disabled, btn) {
 
 /* ══════════════ REGISTROS ══════════════ */
 const ACTION_LABEL = {
-  'review.approve': 'Reseña aprobada', 'review.reject': 'Reseña rechazada/retirada', 'coupon.verify': 'Cupón verificado',
+  'review.approve': 'Reseña aprobada', 'review.reject': 'Reseña rechazada/retirada', 'review.delete': '🗑️ Reseña eliminada', 'coupon.verify': 'Cupón verificado',
   'coupon.redeem': 'Cupón utilizado', 'coupon.invalidate': 'Cupón invalidado', 'user.view': 'Usuario consultado',
   'user.disable': 'Usuario deshabilitado', 'user.enable': 'Usuario rehabilitado',
   unauthorized_admin_call: '🚨 Intento de acción admin sin permiso', unauthenticated_call: 'Llamada sin sesión',
