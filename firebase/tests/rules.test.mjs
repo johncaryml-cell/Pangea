@@ -218,3 +218,53 @@ test('eliminar reseñas solo es posible con la Cloud Function: ni el admin borra
     await assertFails(deleteDoc(doc(db, 'publicReviews/rdel')));
   }
 });
+
+/* ── Apariencia del perfil (solo estética) ── */
+const LOOK = { theme: 'guarida', frame: 'cristal', banner: 'castillo', title: 'estratega' };
+async function seedAlice(extra = {}) {
+  await env.withSecurityRulesDisabled(async (ctx) => {
+    await setDoc(doc(ctx.firestore(), 'users/alice'), { displayName: 'Alice', photoURL: '', bio: '', ...extra });
+  });
+}
+test('apariencia: el usuario guarda y restaura la suya; el nombre se sigue pudiendo cambiar', async () => {
+  await seedAlice();
+  await assertSucceeds(updateDoc(doc(alice(), 'users/alice'), { appearance: LOOK, updatedAt: serverTimestamp() }));
+  await assertSucceeds(updateDoc(doc(alice(), 'users/alice'), { displayName: 'Alicia', updatedAt: serverTimestamp() }));
+  await assertSucceeds(updateDoc(doc(alice(), 'users/alice'), { appearance: { theme: 'aldea', frame: 'dorado', banner: 'aldea', title: 'ninguno' }, updatedAt: serverTimestamp() }));
+});
+test('apariencia: un usuario NO puede cambiar la de otro (ni leerla)', async () => {
+  await assertFails(updateDoc(doc(alice(), 'users/bob'), { appearance: LOOK, updatedAt: serverTimestamp() }));
+  await assertFails(setDoc(doc(alice(), 'users/bob'), { displayName: 'Bob', appearance: LOOK, updatedAt: serverTimestamp() }, { merge: true }));
+  await assertFails(updateDoc(doc(anon(), 'users/bob'), { appearance: LOOK, updatedAt: serverTimestamp() }));
+  await assertFails(updateDoc(doc(admin(), 'users/bob'), { appearance: LOOK, updatedAt: serverTimestamp() })); // ni el admin desde el navegador
+});
+test('apariencia: se rechazan valores desconocidos, claves extra, tipos erróneos o datos pesados', async () => {
+  await seedAlice();
+  const bad = [
+    { ...LOOK, theme: 'inventado' },
+    { ...LOOK, title: 'Campeón mundial' },
+    { ...LOOK, extra: 'x' },
+    { theme: 'aldea', frame: 'dorado', banner: 'aldea' },           // falta una clave
+    { ...LOOK, frame: 123 },
+    { ...LOOK, banner: 'data:image/png;base64,' + 'A'.repeat(5000) },
+    'guarida'
+  ];
+  for (const appearance of bad) await assertFails(updateDoc(doc(alice(), 'users/alice'), { appearance, updatedAt: serverTimestamp() }));
+  // no se puede borrar la apariencia con un valor no válido ni colarla al crear el perfil
+  const carol = env.authenticatedContext('carol').firestore();
+  await assertSucceeds(setDoc(doc(carol, 'users/carol'), { displayName: 'Carol', createdAt: serverTimestamp(), updatedAt: serverTimestamp() }));
+  await env.withSecurityRulesDisabled(async (ctx) => { await deleteDoc(doc(ctx.firestore(), 'users/carol')); });
+  await assertFails(setDoc(doc(carol, 'users/carol'), { displayName: 'Carol', appearance: LOOK, createdAt: serverTimestamp(), updatedAt: serverTimestamp() }));
+});
+test('desbloqueos futuros: userUnlocks solo lo escribe el servidor y habilita opciones no gratuitas', async () => {
+  await seedAlice();
+  const special = { ...LOOK, frame: 'evento-prueba' };
+  await assertFails(updateDoc(doc(alice(), 'users/alice'), { appearance: special, updatedAt: serverTimestamp() }));
+  await assertFails(setDoc(doc(alice(), 'userUnlocks/alice'), { items: ['frame:evento-prueba'] }));
+  await env.withSecurityRulesDisabled(async (ctx) => { await setDoc(doc(ctx.firestore(), 'userUnlocks/alice'), { items: ['frame:evento-prueba'] }); });
+  await assertSucceeds(getDoc(doc(alice(), 'userUnlocks/alice')));
+  await assertFails(getDoc(doc(bob(), 'userUnlocks/alice')));
+  await assertSucceeds(updateDoc(doc(alice(), 'users/alice'), { appearance: special, updatedAt: serverTimestamp() }));
+  // el desbloqueo de Alice no sirve a Bob
+  await assertFails(updateDoc(doc(bob(), 'users/bob'), { appearance: special, updatedAt: serverTimestamp() }));
+});

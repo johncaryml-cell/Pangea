@@ -4,12 +4,12 @@
    Storage y llama a la Cloud Function submitReview, que valida todo y
    crea la reseña en estado "pendiente".
 ════════════════════════════════════════════════════ */
-import { db, storage, callFn, fnErrorMessage } from './firebase.js?v=acbb5c3c4f';
+import { db, storage, callFn, fnErrorMessage } from './firebase.js?v=4fcb3f88a4';
 import { collection, query, orderBy, limit, onSnapshot } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore.js";
 import { ref, uploadBytesResumable, getDownloadURL } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-storage.js";
-import { escapeHtml, fmtDate, initials, observeReveals, toast } from './ui.js?v=acbb5c3c4f';
-import { session, displayNameOf } from './session.js?v=acbb5c3c4f';
-import { serviceName, getServices, REVIEWABLE_EXTRA } from './services.js?v=acbb5c3c4f';
+import { escapeHtml, fmtDate, initials, observeReveals, toast } from './ui.js?v=4fcb3f88a4';
+import { session, displayNameOf } from './session.js?v=4fcb3f88a4';
+import { serviceName, getServices, REVIEWABLE_EXTRA } from './services.js?v=4fcb3f88a4';
 
 const MAX_BYTES = 5 * 1024 * 1024;
 const MIN_BYTES = 1024;

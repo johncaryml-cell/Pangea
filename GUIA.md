@@ -31,7 +31,8 @@ Los colores, fuentes, fondos, imágenes y la estructura visual son los mismos.
 │   ├── services.js       ← los 10 servicios (textos por defecto)
 │   ├── site-content.js   ← lee site.json y lo pinta (sin precios)
 │   ├── reviews.js        ← reseñas públicas + formulario con prueba
-│   ├── profile.js        ← perfil, «Cupones disponibles», historial
+│   ├── profile.js        ← perfil (ficha de jugador y taller de apariencia), «Cupones disponibles», historial
+│   ├── appearance.js     ← catálogo de temas, marcos, banners y títulos del perfil
 │   ├── admin.js          ← panel de administración
 │   ├── editor.js         ← editor visual (GitHub + site.json)
 │   └── paypal.js         ← pago PayPal opcional por Base VIP
@@ -170,7 +171,9 @@ node tools/version-assets.mjs          # actualiza las versiones en index.html y
 - **Eliminación y cupones:** los cupones **nunca** se borran ni se modifican. Si la reseña generó un cupón que sigue **activo**, la eliminación se rechaza: primero hay que invalidarlo. Si el cupón está invalidado, usado o caducado, se conserva tal cual como historial (sus `sourceReviewIds` apuntan al registro de `deletedReviews`) y solo se añade un evento en `couponEvents`. Eliminar nunca genera cupones.
 - **Cupón:** código `CS-XXXX-XXXX-XXXX` con unos 59 bits aleatorios, guardado como id del documento (único). Lleva 10 % fijo, caducidad exacta a 30 días, firma HMAC, reseñas de origen y estado. Las reglas impiden que **cualquiera**, incluido un administrador desde el navegador, escriba en `coupons`.
 - **Verificar / canjear / invalidar:** se hace en Cloud Functions con transacciones. Dos canjes simultáneos solo consumen el cupón una vez. Un cupón caducado se rechaza aunque la tarea diaria aún no lo haya marcado. Cada cambio queda en `couponEvents` y `adminLogs` con fecha, hora y administrador. Los intentos sospechosos quedan en `securityEvents`.
-- **Perfil:** cada usuario solo lee y escribe su propio `users/{uid}`, y solo los campos `displayName`, `photoURL` y `bio`.
+- **Perfil:** cada usuario solo lee y escribe su propio `users/{uid}`, y solo los campos `displayName`, `photoURL`, `bio` y `appearance`.
+- **Apariencia del perfil:** en Perfil → «🎨 Personalizar perfil» cada usuario elige tema, marco de foto, banner y un título **decorativo** (no es un logro), con vista previa antes de guardar y botón para restaurar la apariencia predeterminada. Se guarda como `users/{uid}.appearance = { theme, frame, banner, title }` (cuatro textos cortos; todo el diseño es CSS, no se suben imágenes). Las reglas solo aceptan los valores del catálogo, y solo al propio usuario. Es puramente estético: las Cloud Functions no lo leen y no afecta a reseñas, cupones ni recompensas. La «Vitrina de logros» del perfil sí refleja datos reales (reseñas aprobadas y cupones).
+- **Añadir opciones nuevas:** se añaden en `js/appearance.js` y en `freeCosmetics()` de `firestore.rules` (una prueba falla si no coinciden), más su estilo en `css/app.css`. Para opciones **desbloqueables** en el futuro (promociones o recompensas), se añade `unlock: { label: '…' }` a la opción en `js/appearance.js` y **no** se pone en `freeCosmetics()`; el servidor (una Cloud Function futura o el Admin SDK) añade `"<tipo>:<id>"` a `userUnlocks/{uid}.items`. Ese documento solo lo puede leer su dueño y nadie puede escribirlo desde el navegador. Hoy todas las opciones son gratuitas y no existe ningún desbloqueo.
 
 **Límites que conviene conocer:**
 
@@ -196,9 +199,9 @@ cd firebase/functions && npm install && cd ../tests && npm install && npm instal
 cd .. && npx --prefix tests firebase emulators:exec --only auth,firestore,functions,storage --project demo-clash "node --test tests/panel.e2e.mjs"
 ```
 
-- `firebase/functions/test/*.test.js`: 97 pruebas. Las de flujo usan un **simulador** de Firestore/Storage/Auth (`fake-firebase.js`), no Firebase real.
-- `firebase/tests/rules.test.mjs`: 29 pruebas contra el **emulador oficial** de Firebase (proyecto de prueba `demo-clash`, sin conexión a producción).
-- `firebase/tests/panel.e2e.mjs`: 6 pruebas que abren la web real en Chromium contra los emuladores (Auth, Firestore, Functions y Storage, proyecto `demo-clash`), con la caché del navegador activa y las mismas cabeceras que producción: botón «Eliminar reseña» en cada estado, confirmación y motivo obligatorio, usuario normal sin permiso, eliminación con cupón invalidado y versión nueva tras publicar. La sección `emulators` de `firebase/firebase.json` solo sirve para estas pruebas; `firebase deploy` la ignora.
+- `firebase/functions/test/*.test.js`: 102 pruebas. Las de flujo usan un **simulador** de Firestore/Storage/Auth (`fake-firebase.js`), no Firebase real.
+- `firebase/tests/rules.test.mjs`: 33 pruebas contra el **emulador oficial** de Firebase (proyecto de prueba `demo-clash`, sin conexión a producción).
+- `firebase/tests/panel.e2e.mjs`: 11 pruebas que abren la web real en Chromium contra los emuladores (Auth, Firestore, Functions y Storage, proyecto `demo-clash`), con la caché del navegador activa y las mismas cabeceras que producción: botón «Eliminar reseña» en cada estado, confirmación y motivo obligatorio, usuario normal sin permiso, eliminación con cupón invalidado, versión nueva tras publicar, contactos oficiales del pie (computadora y móvil) y personalización del perfil (vista previa, guardado tras cerrar sesión, restaurar, móvil y que nadie pueda cambiar la de otro). Con `SHOTS=<carpeta>` guarda además capturas de cada tema. La sección `emulators` de `firebase/firebase.json` solo sirve para estas pruebas; `firebase deploy` la ignora.
 - `firebase/.firebaserc` fija el proyecto por defecto (`pangea-clasharch`). Aun así, indica siempre `--project pangea-clasharch` al desplegar.
 
 ### 11.2 Lista de comprobación manual tras desplegar
@@ -228,3 +231,7 @@ cd .. && npx --prefix tests firebase emulators:exec --only auth,firestore,functi
 | 20 | Eliminar una reseña de un cupón **activo** | Se rechaza: «Invalídalo primero»; nada cambia |
 | 21 | Eliminar las reseñas de un cupón **invalidado** | Se eliminan; el cupón sigue «Invalidado» y en su detalle las reseñas aparecen como 🗑️ eliminadas; no se genera otro cupón |
 | 22 | Admin → Registros | Aparece «🗑️ Reseña eliminada» con administrador, fecha y motivo |
+| 23 | Pie de página → cada contacto de «CONTACTOS OFICIALES» | Abre WhatsApp con +1 829-539-5068 y con +1 809-967-1463 |
+| 24 | Perfil → 🎨 Personalizar perfil → elegir tema, marco, banner y título | La ficha cambia al momento y aparece «Vista previa sin guardar» |
+| 25 | Guardar apariencia, cerrar sesión y volver a entrar | Se mantiene la apariencia guardada |
+| 26 | Restaurar predeterminada → Guardar | Vuelve al estilo original |

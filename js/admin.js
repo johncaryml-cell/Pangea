@@ -4,14 +4,14 @@
    reglas de Firestore (claim admin) y cada cambio lo ejecuta una Cloud
    Function que vuelve a verificar el token y el claim en el servidor.
 ════════════════════════════════════════════════════ */
-import { db, callFn, fnErrorMessage } from './firebase.js?v=acbb5c3c4f';
+import { db, callFn, fnErrorMessage } from './firebase.js?v=4fcb3f88a4';
 import {
   collection, query, where, orderBy, limit, onSnapshot, getDocs, getDoc, doc
 } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore.js";
-import { escapeHtml, fmtDate, toMillis, toast, openDialog, copyText } from './ui.js?v=acbb5c3c4f';
-import { session } from './session.js?v=acbb5c3c4f';
-import { hydrateImages } from './reviews.js?v=acbb5c3c4f';
-import { couponState } from './profile.js?v=acbb5c3c4f';
+import { escapeHtml, fmtDate, toMillis, toast, openDialog, copyText } from './ui.js?v=4fcb3f88a4';
+import { session } from './session.js?v=4fcb3f88a4';
+import { hydrateImages } from './reviews.js?v=4fcb3f88a4';
+import { couponState } from './profile.js?v=4fcb3f88a4';
 
 let built = false;
 let currentTab = 'reviews';

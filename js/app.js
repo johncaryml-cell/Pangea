@@ -3,18 +3,18 @@
    Autenticación (con recuperación de contraseña), navegación,
    contenido dinámico, reseñas, y carga diferida de Perfil, Admin y Editor.
 ════════════════════════════════════════════════════════════════ */
-import { auth, db } from './firebase.js?v=acbb5c3c4f';
+import { auth, db } from './firebase.js?v=4fcb3f88a4';
 import {
   onAuthStateChanged, signInWithEmailAndPassword, createUserWithEmailAndPassword,
   signOut, sendPasswordResetEmail, updateProfile
 } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-auth.js";
 import { doc, getDoc, setDoc, serverTimestamp } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore.js";
-import { navigate, toast, escapeHtml, initials, onViewChange, observeReveals } from './ui.js?v=acbb5c3c4f';
-import { session, emitSession, displayNameOf } from './session.js?v=acbb5c3c4f';
-import { loadSiteContent, siteState } from './site-content.js?v=acbb5c3c4f';
-import { renderServices, fillServiceSelect } from './services.js?v=acbb5c3c4f';
-import { startPublicReviews, initReviewForm, setReviewFormAccess, renderPublicReviews } from './reviews.js?v=acbb5c3c4f';
-import { openModal as openPayPal } from './paypal.js?v=acbb5c3c4f';
+import { navigate, toast, escapeHtml, initials, onViewChange, observeReveals } from './ui.js?v=4fcb3f88a4';
+import { session, emitSession, displayNameOf } from './session.js?v=4fcb3f88a4';
+import { loadSiteContent, siteState } from './site-content.js?v=4fcb3f88a4';
+import { renderServices, fillServiceSelect } from './services.js?v=4fcb3f88a4';
+import { startPublicReviews, initReviewForm, setReviewFormAccess, renderPublicReviews } from './reviews.js?v=4fcb3f88a4';
+import { openModal as openPayPal } from './paypal.js?v=4fcb3f88a4';
 
 auth.languageCode = 'es';
 
@@ -160,7 +160,7 @@ onAuthStateChanged(auth, async (user) => {
       toast('El editor visual está reservado a administradores.', 'err', 7000);
     } else {
       editorLoaded = true;
-      const m = await import('./editor.js?v=acbb5c3c4f');
+      const m = await import('./editor.js?v=4fcb3f88a4');
       m.startEditor(siteState);
     }
   }
@@ -170,12 +170,12 @@ onAuthStateChanged(auth, async (user) => {
 let profileMod = null, adminMod = null;
 onViewChange(async (viewId) => {
   if (viewId === 'perfil' && session.user) {
-    profileMod = profileMod || await import('./profile.js?v=acbb5c3c4f');
+    profileMod = profileMod || await import('./profile.js?v=4fcb3f88a4');
     profileMod.showProfile();
   }
   if (viewId === 'admin') {
     if (!session.isAdmin) { navigate('servicios'); return; }
-    adminMod = adminMod || await import('./admin.js?v=acbb5c3c4f');
+    adminMod = adminMod || await import('./admin.js?v=4fcb3f88a4');
     adminMod.showAdmin();
   }
 });
