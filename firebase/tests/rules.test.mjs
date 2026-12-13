@@ -9,9 +9,9 @@ import {
   initializeTestEnvironment, assertSucceeds, assertFails
 } from '@firebase/rules-unit-testing';
 import {
-  doc, getDoc, setDoc, updateDoc, collection, getDocs, query, where, serverTimestamp, addDoc
+  doc, getDoc, setDoc, updateDoc, deleteDoc, collection, getDocs, query, where, serverTimestamp, addDoc
 } from 'firebase/firestore';
-import { ref, uploadBytes, getBytes } from 'firebase/storage';
+import { ref, uploadBytes, getBytes, deleteObject } from 'firebase/storage';
 
 let env;
 const PNG = new Uint8Array(2048); PNG.set([0x89, 0x50, 0x4E, 0x47]);
@@ -159,4 +159,37 @@ test('el admin puede listar reseñas antiguas sin estado; un usuario no', async 
   });
   await assertSucceeds(getDocs(collection(admin(), 'reviews')));
   await assertFails(getDoc(doc(alice(), 'reviews/OLD1')));
+});
+
+/* ── Auditoría final: protección de reseñas antiguas y del claim admin ── */
+test('reseñas antiguas: nadie (ni admin) puede modificarlas ni borrarlas desde el navegador', async () => {
+  await env.withSecurityRulesDisabled(async (ctx) => {
+    await setDoc(doc(ctx.firestore(), 'reviews/old1'), { name: 'Eva', service: 'Capital', comment: 'Bien', ts: 1 });
+  });
+  for (const db of [alice(), admin(), anon()]) {
+    await assertFails(updateDoc(doc(db, 'reviews/old1'), { status: 'approved' }));
+    await assertFails(deleteDoc(doc(db, 'reviews/old1')));
+  }
+  await assertFails(getDoc(doc(anon(), 'reviews/old1')));
+  await assertFails(getDoc(doc(alice(), 'reviews/old1')));
+  await assertSucceeds(getDoc(doc(admin(), 'reviews/old1')));
+});
+test('nadie borra reseñas publicadas ni cupones desde el navegador', async () => {
+  for (const db of [alice(), admin()]) {
+    await assertFails(deleteDoc(doc(db, 'publicReviews/r0')));
+    await assertFails(deleteDoc(doc(db, 'coupons/CS-AAAA-BBBB-CCCC')));
+  }
+});
+test('claim admin con valor distinto de true (p. ej. "true") no da permisos', async () => {
+  const fake = env.authenticatedContext('mallory', { admin: 'true' }).firestore();
+  await assertFails(getDoc(doc(fake, 'adminLogs/l1')));
+  await assertFails(getDoc(doc(fake, 'users/bob')));
+});
+test('una prueba privada no se puede borrar ni sustituir (ni por su dueño)', async () => {
+  await env.withSecurityRulesDisabled(async (ctx) => {
+    await uploadBytes(ref(ctx.storage(), 'reviewProofs/alice/r1.png'), PNG, { contentType: 'image/png' });
+  });
+  const s = env.authenticatedContext('alice').storage();
+  await assertFails(uploadBytes(ref(s, 'reviewProofs/alice/r1.png'), PNG, { contentType: 'image/png' }));
+  await assertFails(deleteObject(ref(s, 'reviewProofs/alice/r1.png')));
 });
