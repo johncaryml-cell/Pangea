@@ -4,14 +4,14 @@
    reglas de Firestore (claim admin) y cada cambio lo ejecuta una Cloud
    Function que vuelve a verificar el token y el claim en el servidor.
 ════════════════════════════════════════════════════ */
-import { db, callFn, fnErrorMessage } from './firebase.js?v=acbb5c3c4f';
+import { db, callFn, fnErrorMessage } from './firebase.js?v=ac1884ab67';
 import {
   collection, query, where, orderBy, limit, onSnapshot, getDocs, getDoc, doc
 } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore.js";
-import { escapeHtml, fmtDate, toMillis, toast, openDialog, copyText } from './ui.js?v=acbb5c3c4f';
-import { session } from './session.js?v=acbb5c3c4f';
-import { hydrateImages } from './reviews.js?v=acbb5c3c4f';
-import { couponState } from './profile.js?v=acbb5c3c4f';
+import { escapeHtml, fmtDate, toMillis, toast, openDialog, copyText } from './ui.js?v=ac1884ab67';
+import { session } from './session.js?v=ac1884ab67';
+import { hydrateImages } from './reviews.js?v=ac1884ab67';
+import { couponState } from './profile.js?v=ac1884ab67';
 
 let built = false;
 let currentTab = 'reviews';
@@ -277,7 +277,8 @@ async function deleteReview(id, btn) {
     if (res.filesFailed) toast(`🗑️ Reseña eliminada, pero ${res.filesFailed} imagen(es) no se pudieron borrar (quedó anotado en el registro).${extra}`, 'info', 9000);
     else toast(`🗑️ Reseña eliminada.${extra}`, 'ok', 7000);
   } catch (e) {
-    toast('No se pudo eliminar: ' + fnErrorMessage(e), 'err', 9000);
+    console.error('deleteReview', e.code, e.message, e.details); // detalle técnico solo en la consola
+    toast('No se pudo eliminar: ' + fnErrorMessage(e), 'err', 12000);
     busy(btn, false);
   } finally {
     deletingReviews.delete(id); // la lista se actualiza sola (onSnapshot) y la tarjeta desaparece

@@ -38,6 +38,11 @@ export function fnErrorMessage(err) {
   if (code.includes('unauthenticated')) return err.message || 'Debes iniciar sesión de nuevo.';
   if (code.includes('permission-denied')) return err.message || 'No tienes permiso para esta acción.';
   if (code.includes('unavailable') || code.includes('internal') && !err.message) return 'Servicio no disponible. Inténtalo de nuevo en un momento.';
+  // «internal» en minúsculas lo genera el propio SDK cuando NO llega una respuesta válida de la función
+  // (red, función no accesible públicamente —403 sin CORS—, o respuesta no JSON): no es un error de la lógica.
+  if (code.includes('internal') && err.message === 'internal') {
+    return 'No se recibió una respuesta válida del servidor (problema de red o la función no está accesible). Recarga la página y comprueba el estado antes de reintentar; si se repite, revisa la función en Firebase.';
+  }
   if (code.includes('not-found') && /function/i.test(err.message || '')) return 'La función del servidor aún no está desplegada.';
   return err.message || 'Ocurrió un error. Inténtalo de nuevo.';
 }
