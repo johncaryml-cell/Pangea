@@ -211,8 +211,10 @@ async function approve(id, btn) {
   try {
     const res = await callFn('approveReview', { reviewId: id, publishImage });
     legacyCount = null;
-    if (res.couponCode) toast(`✅ Reseña aprobada. 🎟️ El usuario completó 3 servicios: cupón ${res.couponCode} generado.`, 'ok', 9000);
-    else toast(res.rewardEligible ? '✅ Reseña aprobada y publicada.' : '✅ Reseña publicada (no cuenta para recompensas).', 'ok');
+    if (res.couponCode) toast(`✅ Reseña aprobada. 🎟️ El usuario completó 3 reseñas aprobadas: cupón ${res.couponCode} generado.`, 'ok', 9000);
+    else if (res.rewardQueued) toast(`✅ Reseña aprobada. El usuario ya tiene un cupón activo: esta reseña se guarda para su siguiente recompensa (${res.approvedCount} guardada(s)).`, 'ok', 8000);
+    else if (res.rewardEligible) toast(`✅ Reseña aprobada y publicada. Lleva ${Math.min(res.approvedCount || 0, 3)} de 3 para su cupón.`, 'ok');
+    else toast('✅ Reseña publicada (no cuenta para recompensas).', 'ok');
   } catch (e) { toast(fnErrorMessage(e), 'err'); busy(btn, false); }
 }
 
@@ -350,7 +352,11 @@ async function redeem(code, btn) {
   });
   if (note === null) return;
   busy(btn, true);
-  try { await callFn('redeemCoupon', { code, note }); toast(`✔ Cupón ${code} marcado como utilizado.`, 'ok'); }
+  try {
+    const r = await callFn('redeemCoupon', { code, note });
+    toast(`✔ Cupón ${code} marcado como utilizado.`, 'ok');
+    if (r && r.nextCoupon) toast(`🎟️ El cliente tenía 3 reseñas aprobadas guardadas: se generó su siguiente cupón ${r.nextCoupon}.`, 'ok', 9000);
+  }
   catch (e) { toast(fnErrorMessage(e), 'err'); busy(btn, false); }
   await refreshAfterChange(code);
 }

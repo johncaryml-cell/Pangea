@@ -24,7 +24,7 @@ const { getAuth } = require('firebase-admin/auth');
 const { getStorage } = require('firebase-admin/storage');
 
 const L = require('./src/logic');
-const { SERVICES } = require('./src/services');
+const { SERVICES, guessServiceId } = require('./src/services');
 
 initializeApp();
 const db = getFirestore();
@@ -150,6 +150,31 @@ const STATE_MESSAGES = {
 ════════════════════════════════════════════════════ */
 
 /**
+ * Reseñas del sistema anterior (index1.html): documentos de "reviews" con
+ * { name, service, comment, imageUrl, ts } y SIN campo "status".
+ * Se tratan como PENDIENTES de verificación. Esta función solo LEE los campos
+ * antiguos; los documentos originales no se reescriben ni se borran.
+ */
+function isLegacyUnreviewed(r) {
+  return !!r && (r.status === undefined || r.status === null);
+}
+function legacyView(r) {
+  const legacy = !!r.legacy || isLegacyUnreviewed(r);
+  const serviceName = r.serviceName || (typeof r.service === 'string' ? r.service.slice(0, 80) : '') || '';
+  return {
+    legacy,
+    status: isLegacyUnreviewed(r) ? 'pending' : r.status,
+    authorName: String(r.authorName || r.name || 'Cliente').slice(0, 40),
+    opinion: String(r.opinion || r.comment || '').slice(0, 1200),
+    serviceDescription: String(r.serviceDescription || ''),
+    serviceId: r.serviceId || (legacy ? guessServiceId(serviceName) : null),
+    serviceName,
+    createdAt: r.createdAt || r.ts || null,
+    imageUrl: typeof r.imageUrl === 'string' ? r.imageUrl : null
+  };
+}
+
+/**
  * submitReview — el cliente sube la imagen a reviewUploads/{uid}/… y
  * después llama a esta función. Aquí se valida todo y se crea la reseña
  * en estado "pending". El cliente NO puede escribir en la colección reviews.
@@ -166,9 +191,6 @@ exports.submitReview = onCall({ ...CALL_OPTS, memory: '512MiB', timeoutSeconds: 
     .where('uid', '==', caller.uid).where('status', '==', 'pending').get();
   if (pending.size >= L.LIMITS.MAX_PENDING) {
     throw new HttpsError('failed-precondition', 'Tienes demasiadas reseñas pendientes. Espera a que se revisen.');
-  }
-  if (pending.docs.some(d => d.get('serviceId') === input.serviceId)) {
-    throw new HttpsError('already-exists', 'Ya tienes una reseña pendiente de revisión para este servicio.');
   }
 
   const bucket = getStorage().bucket();
@@ -242,10 +264,100 @@ exports.submitReview = onCall({ ...CALL_OPTS, memory: '512MiB', timeoutSeconds: 
   return { reviewId: reviewRef.id, status: 'pending', flagged: Object.keys(flags).length > 0 };
 });
 
+/* ════════════════════════════════════════════════════
+   RECOMPENSAS — regla única para todo el backend:
+   3 reseñas válidas y aprobadas EN TOTAL (mismo servicio o distintos) → 1 cupón.
+   · Solo cuentan reseñas aprobadas, elegibles y aún no usadas (couponId == null).
+   · Una reseña solo puede usarse para un cupón (se marca con couponId en la
+     misma transacción que crea el cupón).
+   · Mientras el usuario tenga un cupón ACTIVO (disponible y sin caducar) no se
+     emite otro: las nuevas reseñas aprobadas quedan guardadas y cuentan para
+     la siguiente recompensa, que se emite al usarse o caducar el cupón activo.
+════════════════════════════════════════════════════ */
+
+/** Solo LECTURAS (deben ir antes que cualquier escritura de la transacción). */
+async function planReward(tx, uid, extraCandidate) {
+  const q = await tx.get(db.collection('reviews')
+    .where('uid', '==', uid).where('status', '==', 'approved')
+    .where('rewardEligible', '==', true).where('couponId', '==', null));
+  const candidates = q.docs.map(d => ({ id: d.id, ...d.data() }));
+  if (extraCandidate) candidates.push(extraCandidate);
+  const eligibleCount = L.eligibleRewardReviews(candidates).length;
+
+  const active = await tx.get(db.collection('coupons').where('uid', '==', uid).where('status', '==', 'available'));
+  if (L.hasActiveCoupon(active.docs.map(d => d.data()), Date.now())) {
+    return { selection: null, couponRef: null, eligibleCount, blockedByActiveCoupon: true };
+  }
+  const selection = L.selectRewardReviews(candidates);
+  if (!selection) return { selection: null, couponRef: null, eligibleCount, blockedByActiveCoupon: false };
+
+  let couponRef = null;
+  for (let i = 0; i < 5 && !couponRef; i++) {
+    const ref = db.collection('coupons').doc(L.generateCouponCode());
+    const s = await tx.get(ref);
+    if (!s.exists) couponRef = ref;
+  }
+  if (!couponRef) throw new HttpsError('internal', 'No se pudo generar un código único. Reintenta.');
+  return { selection, couponRef, eligibleCount, blockedByActiveCoupon: false };
+}
+
+/** Solo ESCRITURAS: crea el cupón firmado y marca las 3 reseñas como usadas. */
+function applyReward(tx, plan, { uid, ownerName, ownerEmail, secret, issuer, details }) {
+  if (!plan || !plan.selection || !plan.couponRef) return null;
+  const code = plan.couponRef.id;
+  const createdAtMs = Date.now();
+  const expiresAtMs = createdAtMs + L.COUPON.VALIDITY_MS;
+  const signature = L.signCoupon(secret, { code, uid, discountPercent: L.COUPON.DISCOUNT_PERCENT, createdAtMs, expiresAtMs });
+  tx.create(plan.couponRef, {
+    code,
+    uid,
+    ownerName: ownerName || null,
+    ownerEmail: ownerEmail || null,
+    discountPercent: L.COUPON.DISCOUNT_PERCENT,
+    validityDays: L.COUPON.VALIDITY_DAYS,
+    appliesTo: 'next_purchase',
+    singleUse: true,
+    status: 'available',
+    issuer,
+    signatureVersion: L.COUPON.SIGNATURE_VERSION,
+    signature,
+    sourceReviewIds: plan.selection.map(s => s.id),
+    sourceServiceIds: plan.selection.map(s => s.serviceId),
+    createdAt: Timestamp.fromMillis(createdAtMs),
+    expiresAt: Timestamp.fromMillis(expiresAtMs),
+    usedAt: null, usedBy: null, usedByEmail: null, usedNote: null,
+    invalidatedAt: null, invalidatedBy: null, invalidatedByEmail: null, invalidationReason: null
+  });
+  for (const r of plan.selection) {
+    tx.update(db.collection('reviews').doc(r.id), { couponId: code, rewardedAt: FieldValue.serverTimestamp() });
+  }
+  tx.set(db.collection('couponEvents').doc(), couponEventDoc(code, 'created', null, {
+    ...details, sourceReviewIds: plan.selection.map(s => s.id)
+  }));
+  return code;
+}
+
+/** Tras usarse o caducar un cupón: emite el siguiente si ya hay 3 reseñas aprobadas guardadas. */
+async function issueQueuedReward(uid, owner, trigger) {
+  try {
+    return await db.runTransaction(async (tx) => {
+      const plan = await planReward(tx, uid, null);
+      return applyReward(tx, plan, {
+        uid, ownerName: owner.ownerName, ownerEmail: owner.ownerEmail,
+        secret: COUPON_SECRET.value(), issuer: 'system:' + trigger, details: { trigger }
+      });
+    });
+  } catch (e) {
+    logger.error('issueQueuedReward', uid, e);
+    return null;
+  }
+}
+
 /**
  * approveReview — admin. Publica la reseña y, si el usuario reúne 3 reseñas
- * aprobadas, elegibles y sin usar de 3 servicios diferentes, emite un cupón
- * en la MISMA transacción (no se puede emitir dos veces por las mismas reseñas).
+ * aprobadas, elegibles y sin usar (del mismo servicio o de varios) y no tiene
+ * un cupón activo, emite el cupón en la MISMA transacción (no se puede emitir
+ * dos veces por las mismas reseñas).
  */
 exports.approveReview = onCall({ ...CALL_OPTS, secrets: [COUPON_SECRET] }, async (req) => {
   const caller = await verifyCaller(req, { admin: true, action: 'approveReview' });
@@ -256,7 +368,8 @@ exports.approveReview = onCall({ ...CALL_OPTS, secrets: [COUPON_SECRET] }, async
   const pre = await reviewRef.get();
   if (!pre.exists) throw new HttpsError('not-found', 'La reseña no existe.');
   const r0 = pre.data();
-  if (r0.status !== 'pending') throw new HttpsError('failed-precondition', 'La reseña ya fue moderada.');
+  const v0 = legacyView(r0);
+  if (v0.status !== 'pending') throw new HttpsError('failed-precondition', 'La reseña ya fue moderada.');
 
   // Copia pública de la imagen (fuera de la transacción; es idempotente)
   const bucket = getStorage().bucket();
@@ -266,12 +379,12 @@ exports.approveReview = onCall({ ...CALL_OPTS, secrets: [COUPON_SECRET] }, async
     if (r0.imagePath) {
       publicImagePath = `publicReviews/${reviewId}.${extOf(r0.imagePath)}`;
       await bucket.file(r0.imagePath).copy(bucket.file(publicImagePath));
-    } else if (r0.legacy && typeof r0.imageUrl === 'string' && r0.imageUrl.startsWith('https://firebasestorage.googleapis.com/')) {
-      publicImageUrl = r0.imageUrl;
+    } else if (v0.legacy && v0.imageUrl && v0.imageUrl.startsWith('https://firebasestorage.googleapis.com/')) {
+      publicImageUrl = v0.imageUrl; // imagen original de la reseña antigua (no se copia ni se modifica)
     }
   }
 
-  let ownerName = r0.authorName;
+  let ownerName = v0.authorName;
   let avatarUrl = null;
   let ownerEmail = r0.userEmail || null;
   if (r0.uid) {
@@ -289,12 +402,13 @@ exports.approveReview = onCall({ ...CALL_OPTS, secrets: [COUPON_SECRET] }, async
     // ── Lecturas ──
     const snap = await tx.get(reviewRef);
     const r = snap.data();
-    if (r.status !== 'pending') throw new HttpsError('failed-precondition', 'La reseña ya fue moderada.');
+    const v = legacyView(r);
+    if (v.status !== 'pending') throw new HttpsError('failed-precondition', 'La reseña ya fue moderada.');
 
-    let eligible = !r.legacy && typeof r.uid === 'string' && !!r.imageHash &&
+    // Las reseñas antiguas nunca cuentan para cupones (no tienen dueño ni prueba verificados)
+    let eligible = !v.legacy && typeof r.uid === 'string' && !!r.imageHash &&
                    !(r.flags && (r.flags.duplicateImageOf || r.flags.duplicateTextOf));
-    let selection = null;
-    let couponRef = null;
+    let plan = null;
 
     if (eligible) {
       const dup = await tx.get(db.collection('reviews')
@@ -302,24 +416,14 @@ exports.approveReview = onCall({ ...CALL_OPTS, secrets: [COUPON_SECRET] }, async
       if (!dup.empty) eligible = false;
     }
     if (eligible) {
-      const q = await tx.get(db.collection('reviews')
-        .where('uid', '==', r.uid).where('status', '==', 'approved')
-        .where('rewardEligible', '==', true).where('couponId', '==', null));
-      const candidates = q.docs.map(d => ({ id: d.id, ...d.data() }));
-      candidates.push({ id: reviewId, ...r, status: 'approved', rewardEligible: true, moderatedAt: Date.now() });
-      selection = L.selectRewardReviews(candidates);
-      if (selection) {
-        for (let i = 0; i < 5 && !couponRef; i++) {
-          const ref = db.collection('coupons').doc(L.generateCouponCode());
-          const s = await tx.get(ref);
-          if (!s.exists) couponRef = ref;
-        }
-        if (!couponRef) throw new HttpsError('internal', 'No se pudo generar un código único. Reintenta.');
-      }
+      plan = await planReward(tx, r.uid, { id: reviewId, ...r, status: 'approved', rewardEligible: true, couponId: null, moderatedAt: Date.now() });
     }
 
     // ── Escrituras ──
+    // update() solo AÑADE los campos de moderación: name, service, comment, imageUrl y ts originales se conservan.
     tx.update(reviewRef, {
+      ...(v.legacy ? { legacy: true } : {}),
+      ...(v.legacy && !r.createdAt ? { createdAt: r.ts || FieldValue.serverTimestamp() } : {}), // fecha original, para que aparezca en las listas del panel
       status: 'approved',
       rewardEligible: eligible,
       publicImage: !!(publicImagePath || publicImageUrl),
@@ -328,60 +432,34 @@ exports.approveReview = onCall({ ...CALL_OPTS, secrets: [COUPON_SECRET] }, async
       moderatedByEmail: caller.email,
       updatedAt: FieldValue.serverTimestamp()
     });
-    tx.set(db.collection('publicReviews').doc(reviewId), {
-      authorName: r.authorName,
+    tx.set(db.collection('publicReviews').doc(reviewId), {   // mismo id que el documento original: no se duplica
+      authorName: v.authorName,
       avatarUrl,
-      serviceId: r.serviceId || null,
-      serviceName: r.serviceName || (SERVICES[r.serviceId] || 'Servicio'),
-      serviceDescription: r.serviceDescription || '',
-      opinion: r.opinion || '',
+      serviceId: v.serviceId || null,
+      serviceName: v.serviceName || (SERVICES[v.serviceId] || 'Servicio'),
+      serviceDescription: v.serviceDescription,
+      opinion: v.opinion,
       imagePath: publicImagePath,
       imageUrl: publicImageUrl,
-      legacy: !!r.legacy,
-      createdAt: r.createdAt || FieldValue.serverTimestamp(),
+      legacy: v.legacy,
+      createdAt: v.createdAt || FieldValue.serverTimestamp(),
       approvedAt: FieldValue.serverTimestamp()
     });
 
-    let couponCode = null;
-    if (couponRef && selection) {
-      couponCode = couponRef.id;
-      const createdAtMs = Date.now();
-      const expiresAtMs = createdAtMs + L.COUPON.VALIDITY_MS;
-      const signature = L.signCoupon(secret, {
-        code: couponCode, uid: r.uid, discountPercent: L.COUPON.DISCOUNT_PERCENT, createdAtMs, expiresAtMs
-      });
-      tx.create(couponRef, {
-        code: couponCode,
-        uid: r.uid,
-        ownerName,
-        ownerEmail,
-        discountPercent: L.COUPON.DISCOUNT_PERCENT,
-        validityDays: L.COUPON.VALIDITY_DAYS,
-        appliesTo: 'next_purchase',
-        singleUse: true,
-        status: 'available',
-        issuer: 'system:approveReview',
-        signatureVersion: L.COUPON.SIGNATURE_VERSION,
-        signature,
-        sourceReviewIds: selection.map(s => s.id),
-        sourceServiceIds: selection.map(s => s.serviceId),
-        createdAt: Timestamp.fromMillis(createdAtMs),
-        expiresAt: Timestamp.fromMillis(expiresAtMs),
-        usedAt: null, usedBy: null, usedByEmail: null, usedNote: null,
-        invalidatedAt: null, invalidatedBy: null, invalidatedByEmail: null, invalidationReason: null
-      });
-      for (const s of selection) {
-        tx.update(db.collection('reviews').doc(s.id), { couponId: couponCode, rewardedAt: FieldValue.serverTimestamp() });
-      }
-      tx.set(db.collection('couponEvents').doc(), couponEventDoc(couponCode, 'created', null, {
-        triggeredByReview: reviewId, approvedBy: caller.uid, sourceReviewIds: selection.map(s => s.id)
-      }));
-    }
+    const couponCode = applyReward(tx, plan, {
+      uid: r.uid, ownerName, ownerEmail, secret, issuer: 'system:approveReview',
+      details: { triggeredByReview: reviewId, approvedBy: caller.uid }
+    });
 
     tx.set(db.collection('adminLogs').doc(), adminLogDoc(caller, 'review.approve', reviewId, {
-      rewardEligible: eligible, couponCode, publishImage
+      rewardEligible: eligible, couponCode, publishImage, legacy: v.legacy
     }));
-    return { couponCode, rewardEligible: eligible };
+    return {
+      couponCode,
+      rewardEligible: eligible,
+      approvedCount: plan ? plan.eligibleCount : 0,          // reseñas aprobadas guardadas antes de emitir
+      rewardQueued: !!(plan && plan.blockedByActiveCoupon)   // tiene un cupón activo: se guardan para el siguiente
+    };
   });
 
   return { ok: true, reviewId, ...result };
@@ -408,7 +486,9 @@ exports.rejectReview = onCall(CALL_OPTS, async (req) => {
       throw new HttpsError('failed-precondition', `Esta reseña ya generó el cupón ${r.couponId}. Invalida el cupón si es necesario.`);
     }
     const pub = await tx.get(publicRef);
-    tx.update(reviewRef, {
+    tx.update(reviewRef, {               // los campos originales se conservan
+      ...(isLegacyUnreviewed(r) ? { legacy: true } : {}),
+      ...(isLegacyUnreviewed(r) && !r.createdAt ? { createdAt: r.ts || FieldValue.serverTimestamp() } : {}),
       status: 'rejected',
       rewardEligible: false,
       rejectionReason: reason,
@@ -418,8 +498,8 @@ exports.rejectReview = onCall(CALL_OPTS, async (req) => {
       updatedAt: FieldValue.serverTimestamp()
     });
     if (pub.exists) tx.delete(publicRef);
-    tx.set(db.collection('adminLogs').doc(), adminLogDoc(caller, 'review.reject', reviewId, { reason, previousStatus: r.status }));
-    return { status: r.status, publicImagePath: pub.exists ? pub.get('imagePath') : null };
+    tx.set(db.collection('adminLogs').doc(), adminLogDoc(caller, 'review.reject', reviewId, { reason, previousStatus: r.status || 'legacy_unreviewed' }));
+    return { status: r.status || 'legacy_unreviewed', publicImagePath: pub.exists ? pub.get('imagePath') : null };
   });
   if (previous.publicImagePath) {
     await getStorage().bucket().file(previous.publicImagePath).delete().catch(() => {});
@@ -492,6 +572,7 @@ exports.redeemCoupon = onCall({ ...CALL_OPTS, secrets: [COUPON_SECRET] }, async 
   }
   const ref = db.collection('coupons').doc(code);
   const secret = COUPON_SECRET.value();
+  let owner = null;
 
   try {
     await db.runTransaction(async (tx) => {
@@ -500,6 +581,7 @@ exports.redeemCoupon = onCall({ ...CALL_OPTS, secrets: [COUPON_SECRET] }, async 
       if (!ev.canRedeem) {
         throw new HttpsError('failed-precondition', STATE_MESSAGES[ev.state], { state: ev.state });
       }
+      owner = { uid: snap.get('uid'), ownerName: snap.get('ownerName'), ownerEmail: snap.get('ownerEmail') };
       tx.update(ref, {
         status: 'used',
         usedAt: FieldValue.serverTimestamp(),
@@ -518,7 +600,9 @@ exports.redeemCoupon = onCall({ ...CALL_OPTS, secrets: [COUPON_SECRET] }, async 
     }
     throw e;
   }
-  return { ok: true, code, state: 'used' };
+  // Si mientras este cupón estaba activo el cliente acumuló 3 reseñas aprobadas más, se emite el siguiente.
+  const nextCoupon = owner ? await issueQueuedReward(owner.uid, owner, 'afterRedeem') : null;
+  return { ok: true, code, state: 'used', nextCoupon };
 });
 
 /** invalidateCoupon — admin. Anula un cupón (no se puede anular uno ya utilizado). */
@@ -600,7 +684,7 @@ exports.setUserDisabled = onCall(CALL_OPTS, async (req) => {
    (La verificación rechaza cupones vencidos aunque esta tarea
     todavía no se haya ejecutado: compara expiresAt con la hora actual.)
 ════════════════════════════════════════════════════ */
-exports.expireCoupons = onSchedule({ schedule: 'every day 03:10', timeZone: 'America/Santo_Domingo' }, async () => {
+exports.expireCoupons = onSchedule({ schedule: 'every day 03:10', timeZone: 'America/Santo_Domingo', secrets: [COUPON_SECRET] }, async () => {
   const now = Timestamp.now();
   const snap = await db.collection('coupons')
     .where('status', '==', 'available').where('expiresAt', '<=', now).limit(400).get();
@@ -614,6 +698,11 @@ exports.expireCoupons = onSchedule({ schedule: 'every day 03:10', timeZone: 'Ame
   }
   if (n % 200 !== 0) await batch.commit();
 
+  // Reseñas aprobadas acumuladas mientras el cupón estaba activo → siguiente cupón
+  let issued = 0;
+  const owners = new Map(snap.docs.map(d => [d.get('uid'), { ownerName: d.get('ownerName'), ownerEmail: d.get('ownerEmail') }]));
+  for (const [uid, owner] of owners) if (uid && await issueQueuedReward(uid, owner, 'afterExpire')) issued++;
+
   // Borra subidas huérfanas (imágenes cuyo envío de reseña nunca terminó)
   const [files] = await getStorage().bucket().getFiles({ prefix: 'reviewUploads/' });
   const cutoff = Date.now() - DAY_MS;
@@ -622,5 +711,5 @@ exports.expireCoupons = onSchedule({ schedule: 'every day 03:10', timeZone: 'Ame
     const created = Date.parse(f.metadata && f.metadata.timeCreated);
     if (Number.isFinite(created) && created < cutoff) { await f.delete().catch(() => {}); removed++; }
   }
-  logger.info(`expireCoupons: ${n} cupones caducados, ${removed} subidas huérfanas eliminadas`);
+  logger.info(`expireCoupons: ${n} cupones caducados, ${issued} cupones nuevos emitidos, ${removed} subidas huérfanas eliminadas`);
 });

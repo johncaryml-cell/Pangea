@@ -139,21 +139,22 @@ function renderDynamic() {
 
   document.getElementById('pf-coupons').innerHTML = available.length
     ? available.map(c => couponCard(c, now)).join('')
-    : '<p class="rv-empty">No tienes cupones disponibles todavía. Consigue 3 reseñas aprobadas de 3 servicios diferentes para obtener un 10% de descuento.</p>';
+    : '<p class="rv-empty">No tienes cupones disponibles todavía. Consigue 3 reseñas aprobadas (pueden ser del mismo servicio) para obtener un 10% de descuento.</p>';
   document.getElementById('pf-coupons-hist').innerHTML = history.length
     ? history.map(c => couponCard(c, now)).join('')
     : '<p class="rv-empty">Aquí aparecerán tus cupones utilizados, caducados o invalidados.</p>';
 
-  // Progreso: servicios distintos con reseña aprobada, elegible y aún sin usar
-  const pendingServices = new Set(myReviews.filter(r => r.status === 'approved' && r.rewardEligible && !r.couponId).map(r => r.serviceId));
-  const n = Math.min(pendingServices.size, 3);
+  // Progreso (solo informativo: el servidor es quien decide): reseñas aprobadas, válidas y aún no usadas
+  const saved = myReviews.filter(r => r.status === 'approved' && r.rewardEligible && !r.couponId).length;
+  const n = Math.min(saved, 3);
   const pendingCount = myReviews.filter(r => r.status === 'pending').length;
+  const hasActive = available.length > 0;
   document.getElementById('pf-progress').innerHTML = `
-    <b style="color:var(--gold2)">${n} de 3 servicios diferentes</b>
+    <b style="color:var(--gold2)">${n} de 3 reseñas aprobadas</b>
     <div class="dots">${[0, 1, 2].map(i => `<span class="dot ${i < n ? 'on' : ''}"></span>`).join('')}</div>
-    <p>Cada reseña aprobada de un servicio <b>diferente</b> suma un punto. Al completar 3 se genera automáticamente un cupón personal del <b>10%</b> para tu siguiente compra, válido 30 días.
-    ${pendingCount ? `<br>⏳ Tienes ${pendingCount} reseña(s) en revisión.` : ''}
-    ${n ? `<br>Servicios que ya cuentan: ${[...pendingServices].map(s => escapeHtml(serviceName(s))).join(', ')}.` : ''}</p>
+    <p>Cada reseña aprobada suma un punto, sea del mismo servicio o de otro. Al completar 3 se genera automáticamente un cupón personal del <b>10%</b> para tu siguiente compra, válido 30 días.
+    ${hasActive ? `<br>🎟️ Ya tienes un cupón activo: tus nuevas reseñas aprobadas se guardan para la siguiente recompensa, que se generará cuando lo uses o caduque${saved ? ` (${saved} guardada(s))` : ''}.` : ''}
+    ${pendingCount ? `<br>⏳ Tienes ${pendingCount} reseña(s) en revisión; cuentan cuando se aprueban.` : ''}</p>
     <button class="cs-btn cs-btn-ghost cs-btn-sm" data-nav="referencias" style="margin-top:8px">⭐ Escribir una reseña</button>`;
 
   const list = document.getElementById('pf-reviews');

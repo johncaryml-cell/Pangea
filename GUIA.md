@@ -38,11 +38,10 @@ Los colores, fuentes, fondos, imágenes y la estructura visual son los mismos.
 ├── _headers              ← cabeceras de seguridad para Cloudflare Pages
 ├── .gitignore
 └── firebase/             ← backend (NO lo publica Cloudflare como funciones)
-    ├── firebase.json, .firebaserc
+    ├── firebase.json
     ├── firestore.rules, firestore.indexes.json, storage.rules
-    ├── functions/        ← Cloud Functions (index.js, src/, test/)
-    ├── scripts/          ← set-admin.js, migrate-legacy-reviews.js (se ejecutan en tu PC)
-    └── tests/            ← pruebas de reglas con el emulador
+    ├── functions/        ← Cloud Functions (index.js, package.json, src/logic.js, src/services.js)
+    └── scripts/          ← set-admin.js, audit-legacy-reviews.js (se ejecutan en tu PC o en Cloud Shell)
 ```
 
 > ⚠️ **No muevas `firebase/functions` a la raíz.** Cloudflare Pages trata una carpeta `functions/` en la raíz como *Pages Functions* e intentaría compilarla, y el despliegue fallaría.
@@ -72,7 +71,7 @@ Cada cupón lleva una firma HMAC hecha con un secreto que solo conoce el servido
 ```bash
 cd firebase
 openssl rand -hex 32        # genera un valor aleatorio; cópialo
-firebase functions:secrets:set COUPON_HMAC_SECRET
+firebase functions:secrets:set COUPON_HMAC_SECRET --project pangea-clasharch
 # pega el valor cuando te lo pida
 ```
 
@@ -84,8 +83,7 @@ firebase functions:secrets:set COUPON_HMAC_SECRET
 ```bash
 cd firebase
 npm --prefix functions install
-npm --prefix functions test          # 49 pruebas; deben pasar todas
-firebase deploy --only firestore:rules,firestore:indexes,storage,functions
+firebase deploy --only firestore:rules,firestore:indexes,storage,functions --project pangea-clasharch
 ```
 
 - La primera vez la CLI puede pedirte que actives APIs (Cloud Functions, Cloud Build, Artifact Registry, Cloud Run, Cloud Scheduler, Eventarc y Secret Manager). Acepta.
@@ -113,17 +111,18 @@ El permiso es un *custom claim* `admin: true`. Solo puede asignarse con el Admin
 5. Otros comandos: `node set-admin.js list` para ver los administradores y `node set-admin.js revoke correo` para quitar el permiso, que además cierra sus sesiones.
 6. Cuando termines, puedes borrar la clave en la consola. Si se filtrara, revócala de inmediato.
 
-## 8. (Opcional) Reseñas del sistema anterior
+## 8. Reseñas del sistema anterior
 
-Con las nuevas reglas, las reseñas antiguas dejan de verse porque no tienen estado ni dueño. Para revisarlas y decidir cuáles publicar:
+Las reseñas que guardaba el `index1.html` original (campos `name`, `service`, `comment`, `imageUrl`, `ts`, sin estado) **no se migran ni se reescriben**. El panel las muestra tal cual en *Reseñas → «📦 Antiguas sin revisar»* como pendientes de verificación. Al aprobar o rechazar, solo se **añaden** los campos de moderación; los originales no se tocan. Al aprobar, se publican con su mismo identificador (sin duplicados) y su imagen original si existe. **Nunca cuentan para cupones.**
+
+Para comprobar qué existe antes de nada (solo lectura, no modifica ningún dato):
 
 ```bash
 cd firebase/scripts
-GOOGLE_APPLICATION_CREDENTIALS=~/claves/clash-admin.json node migrate-legacy-reviews.js          # simulación
-GOOGLE_APPLICATION_CREDENTIALS=~/claves/clash-admin.json node migrate-legacy-reviews.js --apply  # aplica
+npm install
+GOOGLE_APPLICATION_CREDENTIALS=~/claves/clash-admin.json node audit-legacy-reviews.js
+GOOGLE_APPLICATION_CREDENTIALS=~/claves/clash-admin.json node audit-legacy-reviews.js --csv > resenas-antiguas.csv   # copia en hoja de cálculo
 ```
-
-Aparecerán en *Panel admin → Reseñas → Pendientes* con la etiqueta «sistema anterior». **Nunca cuentan para cupones.**
 
 ## 9. Publicar en GitHub y Cloudflare Pages
 
@@ -154,7 +153,7 @@ Cloudflare Pages publicará solo en 1–2 minutos. En *Settings → Builds* deja
 ## 10. Cómo funciona la seguridad (resumen)
 
 - **Reseñas:** el usuario sube la imagen a su carpeta privada `reviewUploads/{uid}/` y llama a `submitReview`. La función comprueba el token, los campos, que el archivo sea **realmente** una imagen (por sus bytes), su tamaño, duplicados (hash de imagen y de texto) y límites de 5 reseñas al día y 5 pendientes. Después mueve la imagen a `reviewProofs/{uid}/{reviewId}` y crea la reseña como *pendiente*. El navegador no puede escribir en `reviews`.
-- **Aprobación:** `approveReview` exige `admin: true`, verificado de nuevo con `checkRevoked`. Publica una copia en `publicReviews` y, en la **misma transacción**, comprueba si hay 3 reseñas aprobadas, elegibles y sin usar de 3 servicios distintos. Si las hay, crea el cupón y marca esas reseñas para que no puedan volver a usarse.
+- **Aprobación:** `approveReview` exige `admin: true`, verificado de nuevo con `checkRevoked`. Publica una copia en `publicReviews` y, en la **misma transacción**, comprueba si el usuario tiene **3 reseñas aprobadas, válidas y sin usar en total** (pueden ser del mismo servicio o de varios). Si las tiene y no tiene ya un cupón activo, crea el cupón y marca esas 3 reseñas para que no puedan volver a usarse. Si ya tiene un cupón activo, las nuevas reseñas aprobadas se guardan y el siguiente cupón se emite automáticamente cuando el activo se usa (`redeemCoupon`) o caduca (`expireCoupons`).
 - **Cupón:** código `CS-XXXX-XXXX-XXXX` con unos 59 bits aleatorios, guardado como id del documento (único). Lleva 10 % fijo, caducidad exacta a 30 días, firma HMAC, reseñas de origen y estado. Las reglas impiden que **cualquiera**, incluido un administrador desde el navegador, escriba en `coupons`.
 - **Verificar / canjear / invalidar:** se hace en Cloud Functions con transacciones. Dos canjes simultáneos solo consumen el cupón una vez. Un cupón caducado se rechaza aunque la tarea diaria aún no lo haya marcado. Cada cambio queda en `couponEvents` y `adminLogs` con fecha, hora y administrador. Los intentos sospechosos quedan en `securityEvents`.
 - **Perfil:** cada usuario solo lee y escribe su propio `users/{uid}`, y solo los campos `displayName`, `photoURL` y `bio`.
@@ -167,12 +166,9 @@ Cloudflare Pages publicará solo en 1–2 minutos. En *Settings → Builds* deja
 
 ## 11. Pruebas
 
-### 11.1 Automáticas que puedes repetir
+### 11.1 Automáticas
 
-```bash
-cd firebase/functions && node --test test/*.test.js     # 49 pruebas, sin necesidad de internet
-cd firebase/tests && npm install && npm test             # reglas de Firestore y Storage (emulador)
-```
+Las pruebas automáticas (62 del backend y las de interfaz) se ejecutaron durante el desarrollo y no forman parte de los archivos de despliegue, para mantener la carpeta `firebase/` mínima.
 
 ### 11.2 Lista de comprobación manual tras desplegar
 
@@ -184,8 +180,9 @@ cd firebase/tests && npm install && npm test             # reglas de Firestore y
 | 4 | Enviar una reseña sin imagen o con campos vacíos | Se bloquea con un mensaje |
 | 5 | Enviar una reseña completa | «Pendiente de revisión»; aparece en tu perfil como ⏳ y no en la web pública |
 | 6 | Admin → Reseñas → Rechazar con motivo | El cliente ve el motivo en su perfil |
-| 7 | Aprobar 2 reseñas de servicios distintos | Se publican; no hay cupón; el perfil marca 2 de 3 |
-| 8 | Aprobar la 3.ª de otro servicio | Aviso «cupón generado»; el cliente lo ve en «Cupones disponibles» |
+| 7 | Aprobar 2 reseñas (pueden ser del mismo servicio) | Se publican; no hay cupón; el perfil marca 2 de 3 |
+| 8 | Aprobar la 3.ª (aunque sea del mismo servicio) | Aviso «cupón generado»; el cliente lo ve en «Cupones disponibles» |
+| 8b | Aprobar una 4.ª reseña con el cupón aún sin usar | No se genera otro cupón; el panel indica que queda guardada para la siguiente recompensa |
 | 9 | Perfil → Copiar código / Reclamar por WhatsApp | Se copia; WhatsApp se abre con código, nombre y 10 %; el cupón sigue *disponible* |
 | 10 | Admin → Verificar cupón (código real) | «Válido y disponible» con todas las casillas ✅ |
 | 11 | Verificar un código inventado | «Código inexistente o falso» |

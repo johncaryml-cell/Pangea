@@ -137,26 +137,33 @@ function evaluateCoupon(data, nowMs, secret) {
 }
 
 /**
- * Elige las reseñas que generan un cupón: aprobadas, elegibles, sin usar,
- * UNA por servicio (la más antigua) y exactamente 3 servicios diferentes.
- * Devuelve null si no se cumplen los requisitos.
+ * Elige las reseñas que generan un cupón.
+ * REGLA: 3 reseñas válidas y aprobadas EN TOTAL, del mismo servicio o de
+ * servicios diferentes. Cuentan solo las aprobadas, elegibles (no duplicadas
+ * ni marcadas como fraude), de un usuario autenticado y que aún no se hayan
+ * usado para otro cupón. Se usan las 3 más antiguas. Devuelve null si hay menos de 3.
  */
-function selectRewardReviews(reviews) {
+function eligibleRewardReviews(reviews) {
   const eligible = (reviews || []).filter(r =>
     r && r.status === 'approved' && r.rewardEligible === true && !r.couponId &&
-    !r.legacy && typeof r.uid === 'string' && isValidServiceId(r.serviceId)
+    !r.legacy && typeof r.uid === 'string' && r.uid.length > 0 && isValidServiceId(r.serviceId)
   );
   const uids = new Set(eligible.map(r => r.uid));
   if (uids.size > 1) throw new Error('selectRewardReviews: reseñas de usuarios distintos.');
-
   const byId = new Map();
-  for (const r of eligible) byId.set(r.id, r); // sin ids duplicados
-  const sorted = [...byId.values()].sort((a, b) => toMs(a.moderatedAt) - toMs(b.moderatedAt) || String(a.id).localeCompare(String(b.id)));
+  for (const r of eligible) if (!byId.has(r.id)) byId.set(r.id, r); // una reseña cuenta una sola vez
+  return [...byId.values()].sort((a, b) => toMs(a.moderatedAt) - toMs(b.moderatedAt) || String(a.id).localeCompare(String(b.id)));
+}
 
-  const perService = new Map();
-  for (const r of sorted) if (!perService.has(r.serviceId)) perService.set(r.serviceId, r);
-  if (perService.size < COUPON.REVIEWS_REQUIRED) return null;
-  return [...perService.values()].slice(0, COUPON.REVIEWS_REQUIRED);
+function selectRewardReviews(reviews) {
+  const sorted = eligibleRewardReviews(reviews);
+  if (sorted.length < COUPON.REVIEWS_REQUIRED) return null;
+  return sorted.slice(0, COUPON.REVIEWS_REQUIRED);
+}
+
+/** ¿El usuario tiene ya un cupón activo (disponible y sin caducar)? Mientras lo tenga no se emite otro. */
+function hasActiveCoupon(coupons, nowMs) {
+  return (coupons || []).some(c => c && c.status === 'available' && toMs(c.expiresAt) > nowMs);
 }
 
 /* ── Validación de reseñas ── */
@@ -223,6 +230,6 @@ module.exports = {
   COUPON, LIMITS, CODE_ALPHABET,
   generateCouponCode, normalizeCouponCode,
   signCoupon, verifyCouponSignature, evaluateCoupon,
-  selectRewardReviews, validateReviewInput,
+  selectRewardReviews, eligibleRewardReviews, hasActiveCoupon, validateReviewInput,
   detectImageType, sha256, textFingerprint, cleanReason, cleanText, isSafeDocId, toMs
 };

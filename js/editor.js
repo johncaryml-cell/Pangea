@@ -207,9 +207,9 @@ function veApplyData(data) {
   const t = document.getElementById('inicio-titulo-principal');
   const s = document.getElementById('inicio-subtitulo');
   veBind(t, 'inicio.titulo_principal');
-  veBind(s, 'inicio.subtitulo');
+  veBind(s, 'inicio.mensaje');   // mensaje principal (el antiguo "subtitulo" se conserva sin tocar)
   if (veData.inicio.titulo_principal) t.innerText = veData.inicio.titulo_principal;
-  if (veData.inicio.subtitulo) s.innerText = veData.inicio.subtitulo;
+  if (veData.inicio.mensaje) s.innerText = veData.inicio.mensaje;
 
   [['capital', '#view-capital'], ['liga', '#view-ll'], ['muros', '#view-muros']].forEach(([key, sel]) => {
     veData[key] = veData[key] || {};

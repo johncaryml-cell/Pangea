@@ -1,15 +1,9 @@
 {
   "name": "clash-services-functions",
   "private": true,
-  "description": "Cloud Functions de Clash Services (reseñas, cupones, administración)",
   "main": "index.js",
   "engines": {
     "node": "22"
-  },
-  "scripts": {
-    "test": "node --test test/*.test.js",
-    "deploy": "firebase deploy --only functions",
-    "logs": "firebase functions:log"
   },
   "dependencies": {
     "firebase-admin": "^13.0.2",

@@ -1,7 +1,6 @@
 {
   "name": "clash-services-admin-scripts",
   "private": true,
-  "description": "Scripts locales y seguros (Admin SDK). No se despliegan.",
   "dependencies": {
     "firebase-admin": "^13.0.2"
   }

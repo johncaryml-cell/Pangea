@@ -55,7 +55,9 @@ export function applySiteContent(data) {
 
   if (data.inicio) {
     if (data.inicio.titulo_principal) document.getElementById('inicio-titulo-principal').innerText = data.inicio.titulo_principal;
-    if (data.inicio.subtitulo) document.getElementById('inicio-subtitulo').innerText = data.inicio.subtitulo;
+    // Mensaje principal: campo "inicio.mensaje" (editable en el editor visual). El antiguo
+    // "inicio.subtitulo" se conserva en site.json pero ya no se muestra.
+    if (data.inicio.mensaje) document.getElementById('inicio-subtitulo').innerText = data.inicio.mensaje;
   }
   [['capital', '#view-capital'], ['liga', '#view-ll'], ['muros', '#view-muros']].forEach(([key, sel]) => {
     if (data[key] && data[key].desc) {
