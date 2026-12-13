@@ -830,3 +830,105 @@ test('eliminar mientras otro admin aprueba la misma reseña: sin publicación ni
     }
   }
 });
+
+/* ══════════════ deleteReview: errores del servidor y de Storage ══════════════ */
+const fbLogger = require('firebase-functions/logger');   // el registrador del simulador
+function captureErrors() {
+  const orig = fbLogger.error; const lines = [];
+  fbLogger.error = (...a) => lines.push(a.map(x => typeof x === 'string' ? x : JSON.stringify(x)).join(' '));
+  return { lines, restore: () => { fbLogger.error = orig; } };
+}
+const allState = () => JSON.stringify([[...F.state.docs.entries()].sort(), [...F.state.files.keys()].sort()]);
+
+test('deleteReview: un error inesperado ANTES de confirmar no se convierte en un «internal» opaco y no modifica nada', async () => {
+  const a = F.addUser('boss', { admin: true });
+  const { ids, code } = await userWithCoupon(a, 'prueba');
+  await fn.invalidateCoupon(F.req(a, { code, reason: 'Cupón de prueba' }));
+  const L = require('../src/logic');
+  const orig = L.hasActiveCoupon;
+  L.hasActiveCoupon = () => { throw new TypeError('fallo interno simulado: dato inesperado'); };
+  const log = captureErrors();
+  const before = allState();
+  try {
+    await assert.rejects(del(a, ids[0]), e => {
+      assert.equal(e.code, 'internal');
+      assert.match(e.message, /No se ha modificado nada/);
+      assert.ok(!/simulado|TypeError|stack/.test(e.message), 'sin detalles técnicos para el usuario');
+      return true;
+    });
+  } finally { L.hasActiveCoupon = orig; log.restore(); }
+  assert.equal(allState(), before, 'ni Firestore ni Storage cambian');
+  assert.ok(log.lines.some(l => l.includes('deleteReview') && l.includes('fallo interno simulado') && l.includes(ids[0])), 'el detalle queda en los logs del servidor');
+});
+
+test('deleteReview: si Storage falla DESPUÉS de confirmar, la eliminación se completa, el historial se conserva y queda anotado', async () => {
+  const a = F.addUser('boss', { admin: true });
+  const { ids, code } = await userWithCoupon(a, 'prueba');
+  await fn.invalidateCoupon(F.req(a, { code, reason: 'Cupón de prueba' }));
+  const couponBefore = JSON.stringify(F.state.docs.get('coupons/' + code));
+  const eventsBefore = docsUnder('couponEvents/');
+  const proof = F.state.docs.get('reviews/' + ids[0]).imagePath;
+  const pubImg = F.state.docs.get('publicReviews/' + ids[0]).imagePath;
+  F.state.failStorage.delete.add(proof);                    // p. ej. falta permiso de borrado en ese archivo
+  const log = captureErrors();
+  let res;
+  try { res = await del(a, ids[0]); } finally { log.restore(); }
+  assert.equal(res.ok, true);
+  assert.equal(res.filesFailed, 1);
+  assert.equal(F.state.docs.has('reviews/' + ids[0]), false);
+  assert.equal(F.state.docs.has('publicReviews/' + ids[0]), false, 'la publicación no queda visible');
+  assert.equal(F.state.files.has(pubImg), false, 'la copia pública sí se borró');
+  const tomb = F.state.docs.get('deletedReviews/' + ids[0]);
+  assert.equal(tomb.storageCleanup, 'partial');
+  assert.deepEqual(tomb.filesFailed, [proof], 'queda anotado qué archivo falta por borrar');
+  assert.equal(tomb.couponStatusAtDeletion, 'invalidated');
+  assert.equal(JSON.stringify(F.state.docs.get('coupons/' + code)), couponBefore, 'el cupón invalidado no cambia');
+  for (const [k, v] of Object.entries(eventsBefore)) assert.equal(JSON.stringify(F.state.docs.get(k)), v, 'historial intacto');
+  assert.equal(logsOf('review.delete').length, 1);
+  assert.ok(log.lines.some(l => l.includes(proof)), 'el fallo de Storage queda en los logs');
+  assert.equal(coupons().length, 1, 'ningún cupón nuevo');
+});
+
+test('deleteReview: Storage totalmente inaccesible tras confirmar → la operación termina sin «internal» y todo queda anotado', async () => {
+  const u = F.addUser('u1'); const a = F.addUser('boss', { admin: true });
+  const r = await submit(u, 'u1', 'capital'); await approve(a, r.reviewId);
+  F.state.failStorage.all = true;
+  const log = captureErrors();
+  let res;
+  try { res = await del(a, r.reviewId); } finally { log.restore(); F.state.failStorage.all = false; }
+  assert.equal(res.ok, true);
+  assert.ok(res.filesFailed >= 2);
+  const tomb = F.state.docs.get('deletedReviews/' + r.reviewId);
+  assert.equal(tomb.storageCleanup, 'partial');
+  assert.equal(F.state.docs.has('reviews/' + r.reviewId), false);
+  assert.equal(F.state.docs.has('publicReviews/' + r.reviewId), false);
+});
+
+test('deleteReview: imágenes inexistentes y rutas antiguas o ajenas no provocan errores ni borran otros archivos', async () => {
+  const a = F.addUser('boss', { admin: true });
+  F.putImage('reviews_images/otra.png'); F.putImage('reviewProofs/u2/ajena.png'); F.putImage('img/logo.png');
+  const filesBefore = [...F.state.files.keys()].sort();
+  const cases = {
+    // reseña nueva cuya imagen ya no existe en Storage
+    NOIMG: { uid: 'u1', status: 'pending', couponId: null, imagePath: 'reviewProofs/u1/NOIMG.png', imageHash: 'h1', opinionHash: 'o1', authorName: 'A', serviceId: 'capital', serviceName: 'Capital', opinion: 'x' },
+    // reseña aprobada sin publicación ni imágenes
+    APPNOPUB: { uid: 'u1', status: 'approved', couponId: null, rewardEligible: true, imagePath: null, imageHash: 'h2', authorName: 'B', serviceId: 'capital', opinion: 'y' },
+    // antiguas: imagen original inexistente, de otro bucket, de otro dominio, URL mal formada, ruta fuera de reviews_images/
+    L1: { name: 'C', service: 'Capital', comment: 'z', imageUrl: 'https://firebasestorage.googleapis.com/v0/b/demo/o/reviews_images%2Fborrada.png?alt=media', ts: 1 },
+    L2: { name: 'D', service: 'Capital', comment: 'z', imageUrl: 'https://firebasestorage.googleapis.com/v0/b/otro-proyecto/o/reviews_images%2Fotra.png?alt=media', ts: 2 },
+    L3: { name: 'E', service: 'Capital', comment: 'z', imageUrl: 'https://ejemplo.com/reviews_images/otra.png', ts: 3 },
+    L4: { name: 'F', service: 'Capital', comment: 'z', imageUrl: 'no es una url %%%', ts: 4 },
+    L5: { name: 'G', service: 'Capital', comment: 'z', imageUrl: 'https://firebasestorage.googleapis.com/v0/b/demo/o/img%2Flogo.png?alt=media', ts: 5 },
+    L6: { name: 'H', service: 'Capital', comment: 'z', imageUrl: 'https://firebasestorage.googleapis.com/v0/b/demo/o/reviews_images%2F..%2FreviewProofs%2Fu2%2Fajena.png?alt=media', ts: 6 },
+    L7: { name: 'I', service: 'Capital', comment: 'z', imageUrl: 42, ts: 7 }
+  };
+  for (const [id, d] of Object.entries(cases)) F.state.docs.set('reviews/' + id, d);
+  for (const id of Object.keys(cases)) {
+    const res = await del(a, id);
+    assert.equal(res.ok, true, id);
+    assert.equal(res.filesFailed, 0, id);
+    assert.equal(F.state.docs.get('deletedReviews/' + id).storageCleanup, 'done', id);
+    assert.equal(F.state.docs.has('reviews/' + id), false, id);
+  }
+  assert.deepEqual([...F.state.files.keys()].sort(), filesBefore, 'no se borró ningún archivo ajeno');
+});

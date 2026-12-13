@@ -5,7 +5,7 @@
    firebase/functions/src/services.js, que es la lista oficial del backend.
    No hay precios: todo se cotiza por WhatsApp.
 ════════════════════════════════════════════════════ */
-import { escapeHtml, waLink, WA_ICON } from './ui.js?v=4fcb3f88a4';
+import { escapeHtml, waLink, WA_ICON } from './ui.js?v=c61ba9f791';
 
 export const DEFAULT_SERVICES = [
   {

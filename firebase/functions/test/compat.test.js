@@ -123,7 +123,10 @@ test('región y proyecto coherentes', () => {
 
 test('las operaciones administrativas exigen el claim admin en el servidor', () => {
   for (const fn of ['approveReview', 'rejectReview', 'deleteReview', 'verifyCoupon', 'redeemCoupon', 'invalidateCoupon', 'getUserInfo', 'setUserDisabled']) {
-    const body = functionsSrc.slice(functionsSrc.indexOf('exports.' + fn));
+    let body = functionsSrc.slice(functionsSrc.indexOf('exports.' + fn));
+    // deleteReview delega en deleteReviewImpl (que empieza verificando el claim)
+    const impl = new RegExp('^exports\\.' + fn + ' = onCall\\([^]*?return await (\\w+)\\(req\\)').exec(body.slice(0, 300));
+    if (impl) body = functionsSrc.slice(functionsSrc.indexOf('async function ' + impl[1] + '(req)'));
     assert.match(body.slice(0, 400), /verifyCaller\(req, \{ admin: true/, fn);
   }
   assert.match(functionsSrc, /verifyIdToken\(idToken, true\)/, 'comprueba tokens revocados');

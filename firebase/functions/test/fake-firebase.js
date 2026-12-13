@@ -20,7 +20,9 @@ class Timestamp {
 const SERVER_TS = Symbol('serverTimestamp');
 const FieldValue = { serverTimestamp: () => SERVER_TS };
 
-const state = { docs: new Map(), files: new Map(), users: new Map(), tokens: new Map(), autoId: 0 };
+const state = { docs: new Map(), files: new Map(), users: new Map(), tokens: new Map(), autoId: 0,
+  failStorage: { exists: new Set(), delete: new Set(), all: false } }; // para simular fallos de Storage en las pruebas
+const storageFail = (op, path) => { if (state.failStorage.all || state.failStorage[op].has(path)) throw Object.assign(new Error(`storage ${op} denegado: ${path}`), { code: 403 }); };
 const resolve = (data) => {
   const out = {};
   for (const [k, v] of Object.entries(data)) out[k] = v === SERVER_TS ? Timestamp.now() : v;
@@ -105,13 +107,13 @@ function file(path) {
   return {
     name: path,
     metadata: state.files.get(path) && state.files.get(path).meta,
-    async exists() { return [state.files.has(path)]; },
+    async exists() { storageFail('exists', path); return [state.files.has(path)]; },
     async getMetadata() { const f = state.files.get(path); return [{ size: String(f.buf.length), contentType: f.meta.contentType }]; },
     async download() { return [state.files.get(path).buf]; },
     async save(buf, opts = {}) { state.files.set(path, { buf: Buffer.from(buf), meta: { contentType: opts.contentType, ...((opts.metadata && opts.metadata.metadata) ? { metadata: opts.metadata.metadata } : {}) } }); },
     async copy(dest) { state.files.set(dest.name, { ...state.files.get(path) }); },
     async setMetadata(m) { const f = state.files.get(path); if (f) f.meta = { ...f.meta, ...m }; },
-    async delete() { state.files.delete(path); }
+    async delete() { storageFail('delete', path); state.files.delete(path); }
   };
 }
 
@@ -138,7 +140,7 @@ const fakes = {
     })
   },
   'firebase-admin/storage': {
-    getStorage: () => ({ bucket: () => ({ file, async getFiles({ prefix }) { return [[...state.files.keys()].filter(k => k.startsWith(prefix)).map(file)]; } }) })
+    getStorage: () => ({ bucket: () => ({ name: 'demo', file, async getFiles({ prefix }) { return [[...state.files.keys()].filter(k => k.startsWith(prefix)).map(file)]; } }) })
   }
 };
 
@@ -173,6 +175,6 @@ function putImage(path, kind = 'png', size = 4096) {
   if (kind === 'html') buf.write('<html><script>alert(1)</script>');
   state.files.set(path, { buf, meta: { contentType: kind === 'html' ? 'image/png' : 'image/png', timeCreated: new Date().toISOString() } });
 }
-function reset() { state.docs.clear(); state.files.clear(); state.users.clear(); state.tokens.clear(); }
+function reset() { state.docs.clear(); state.files.clear(); state.users.clear(); state.tokens.clear(); state.failStorage = { exists: new Set(), delete: new Set(), all: false }; }
 
 module.exports = { state, Timestamp, SECRET, addUser, req, forgedReq, putImage, reset, HttpsError };

@@ -478,3 +478,26 @@ test('perfil en computadora: captura de cada tema (solo si se piden capturas)', 
   await page.screenshot({ path: join(process.env.SHOTS, 'perfil-pc.png'), fullPage: true });
   await ctx.close();
 });
+
+test('si la función no responde de forma válida (p. ej. 403 sin CORS), el panel lo explica y no se modifica nada', async () => {
+  const { ctx, page } = await openAs('boss');
+  // Reproduce lo que ve el navegador cuando Cloud Run rechaza la llamada sin cabeceras CORS:
+  // la petición falla a nivel de red y el SDK lo convierte en el error «internal».
+  await page.route('**/us-central1/deleteReview', route => route.abort('failed'));
+  const before = JSON.stringify([await snapshotDocs('reviews'), await snapshotDocs('publicReviews'), await snapshotDocs('deletedReviews'), await snapshotDocs('coupons'), await snapshotDocs('couponEvents')]);
+  await openAdminFilter(page, 'approved');
+  const btn = card(page, 'P2').locator('[data-act="delete-review"]');
+  await btn.click();
+  const dlg = page.locator('#dialog .cs-dialog');
+  await dlg.waitFor();
+  await dlg.locator('#dlg-input').fill('Prueba de error de red');
+  await dlg.locator('[data-act="ok"]').click();
+  await page.waitForSelector('.toast.err', { timeout: 20000 });
+  const msg = await page.textContent('.toast.err');
+  assert.match(msg, /No se pudo eliminar: No se recibió una respuesta válida del servidor/);
+  assert.notEqual(msg.trim(), 'No se pudo eliminar: internal', 'ya no aparece el «internal» opaco');
+  assert.ok(await btn.isEnabled(), 'el botón vuelve a estar disponible');
+  const after = JSON.stringify([await snapshotDocs('reviews'), await snapshotDocs('publicReviews'), await snapshotDocs('deletedReviews'), await snapshotDocs('coupons'), await snapshotDocs('couponEvents')]);
+  assert.equal(after, before, 'no se modificó nada');
+  await ctx.close();
+});

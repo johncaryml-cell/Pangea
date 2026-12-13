@@ -3,17 +3,17 @@
    progreso de recompensa, «Cupones disponibles» e historial.
    Solo se leen los documentos propios (lo garantizan las reglas).
 ════════════════════════════════════════════════════ */
-import { db, storage } from './firebase.js?v=4fcb3f88a4';
+import { db, storage } from './firebase.js?v=c61ba9f791';
 import {
   collection, query, where, orderBy, onSnapshot, doc, getDoc, updateDoc, serverTimestamp
 } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore.js";
 import { ref, uploadBytes, getDownloadURL } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-storage.js";
 import { updateProfile } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-auth.js";
-import { escapeHtml, fmtDate, toMillis, initials, toast, copyText, waLink, WA_ICON, navigate } from './ui.js?v=4fcb3f88a4';
-import { session, onSessionChange, displayNameOf } from './session.js?v=4fcb3f88a4';
-import { serviceName } from './services.js?v=4fcb3f88a4';
-import { hydrateImages } from './reviews.js?v=4fcb3f88a4';
-import { CATALOG, KINDS, DEFAULT_APPEARANCE, FREE_IDS, findOption, isAvailable, normalizeAppearance, sameAppearance } from './appearance.js?v=4fcb3f88a4';
+import { escapeHtml, fmtDate, toMillis, initials, toast, copyText, waLink, WA_ICON, navigate } from './ui.js?v=c61ba9f791';
+import { session, onSessionChange, displayNameOf } from './session.js?v=c61ba9f791';
+import { serviceName } from './services.js?v=c61ba9f791';
+import { hydrateImages } from './reviews.js?v=c61ba9f791';
+import { CATALOG, KINDS, DEFAULT_APPEARANCE, FREE_IDS, findOption, isAvailable, normalizeAppearance, sameAppearance } from './appearance.js?v=c61ba9f791';
 
 let unsubs = [];
 let myReviews = [];

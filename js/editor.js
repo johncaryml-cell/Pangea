@@ -10,8 +10,8 @@
    Cuentas, subida de imágenes a img/ y commit de site.json.
    Nuevo: edición de los 10 servicios y pago PayPal opcional por base VIP.
 ════════════════════════════════════════════════════════════════ */
-import { escapeHtml, safeUrl, navigate } from './ui.js?v=4fcb3f88a4';
-import { normalizeSiteData } from './site-content.js?v=4fcb3f88a4';
+import { escapeHtml, safeUrl, navigate } from './ui.js?v=c61ba9f791';
+import { normalizeSiteData } from './site-content.js?v=c61ba9f791';
 
 /* ── Configuración fija del repositorio ── */
 const VE_OWNER = 'johncaryml-cell';
@@ -455,7 +455,7 @@ export function startEditor(siteState) {
   siteStateRef = siteState;
   if (!document.querySelector('link[data-editor-css]')) {
     const l = document.createElement('link');
-    l.rel = 'stylesheet'; l.href = 'css/editor.css?v=4fcb3f88a4'; l.dataset.editorCss = '1';
+    l.rel = 'stylesheet'; l.href = 'css/editor.css?v=c61ba9f791'; l.dataset.editorCss = '1';
     document.head.appendChild(l);
   }
   document.body.insertAdjacentHTML('beforeend', EDITOR_HTML);
