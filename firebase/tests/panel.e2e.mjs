@@ -24,7 +24,7 @@ import { computeVersion, stamp } from '../../tools/version-assets.mjs';
 const HERE = dirname(fileURLToPath(import.meta.url));
 const SITE = join(HERE, '..', '..');
 const require = createRequire(import.meta.url);
-const { chromium } = require('playwright');
+const { chromium, devices } = require('playwright');
 const FB_WEB = dirname(require.resolve('firebase-web/package.json'));          // SDK web 10.12.2 (el mismo que carga la web)
 const adminRequire = createRequire(join(HERE, '..', 'functions', 'index.js'));  // firebase-admin de las Cloud Functions
 
@@ -113,17 +113,20 @@ const fileExists = async (p) => (await bucket.file(p).exists())[0];
 
 /* ── Navegador ── */
 let browser, srv;
-async function openAs(uid) {
-  const ctx = await browser.newContext({ viewport: { width: 1280, height: 900 } });
+async function openAs(uid, ctxOpts = { viewport: { width: 1280, height: 900 } }) {
+  const ctx = await browser.newContext(ctxOpts);
   const page = await ctx.newPage();
   page.errors = [];
   page.on('pageerror', e => page.errors.push(e.message));
   await page.goto(srv.base + '/');
+  await login(page, uid);
+  return { ctx, page };
+}
+async function login(page, uid) {
   await page.fill('#login-email', uid + '@test.com');
   await page.fill('#login-pass', PASS);
   await page.click('#login-submit-btn');
   await page.waitForFunction(() => document.getElementById('login-overlay').classList.contains('hidden'), null, { timeout: 20000 });
-  return { ctx, page };
 }
 async function openAdminFilter(page, filter) {
   if (!(await page.isVisible('#admin-root .admin-tabs'))) {
@@ -296,6 +299,184 @@ test('tras publicar una versión nueva, el navegador ejecuta el admin.js nuevo s
     srv.state.root = SITE;
     rmSync(next, { recursive: true, force: true });
   }
+});
+
+/* ══════════════ Pie de página: contactos oficiales ══════════════ */
+for (const [label, opts] of [['computadora', { viewport: { width: 1280, height: 900 } }], ['móvil', devices['iPhone 13']]]) {
+  test(`pie de página (${label}): «CONTACTOS OFICIALES» y cada botón abre el WhatsApp correcto`, async () => {
+    const { ctx, page } = await openAs('cliente', opts);
+    const opened = [];
+    await ctx.route('https://wa.me/**', r => { opened.push(r.request().url()); return r.fulfill({ status: 200, contentType: 'text/html', body: '<p>wa</p>' }); });
+    await page.locator('.footer-contacts').scrollIntoViewIfNeeded();
+    assert.equal((await page.textContent('.footer-contacts-title')).trim(), 'CONTACTOS OFICIALES');
+    const items = await page.$$eval('.footer-contact', els => els.map(a => {
+      const r = a.getBoundingClientRect();
+      return { href: a.href, text: a.innerText.replace(/\s+/g, ' ').trim(), w: r.width, right: r.right };
+    }));
+    assert.equal(items.length, 2);
+    assert.equal(items[0].href, 'https://wa.me/18295395068');
+    assert.equal(items[1].href, 'https://wa.me/18099671463');
+    assert.match(items[0].text, /WhatsApp oficial \+1 829-539-5068/i);
+    assert.match(items[1].text, /WhatsApp oficial \+1 809-967-1463/i);
+    const vw = page.viewportSize().width;
+    for (const it of items) assert.ok(it.w > 150 && it.right <= vw + 1, `cabe en pantalla (${JSON.stringify(it)})`);
+    for (const [i, num] of [[0, '18295395068'], [1, '18099671463']]) {
+      const [popup] = await Promise.all([ctx.waitForEvent('page'), page.locator('.footer-contact').nth(i).click()]);
+      await popup.waitForLoadState();
+      assert.equal(popup.url(), 'https://wa.me/' + num);
+      await popup.close();
+    }
+    assert.deepEqual(opened, ['https://wa.me/18295395068', 'https://wa.me/18099671463']);
+    if (process.env.SHOTS) await page.locator('.site-footer').screenshot({ path: join(process.env.SHOTS, `footer-${label}.png`) });
+    await ctx.close();
+  });
+}
+
+/* ══════════════ Perfil personalizable ══════════════ */
+// Imagen NO cuadrada (comprueba que el marco no la deforma). La URL tiene el formato que exigen las reglas
+// (Firebase Storage); el navegador de la prueba la recibe del archivo local img/th18_comp.jpg.
+const PHOTO_URL = () => 'https://firebasestorage.googleapis.com/v0/b/demo-clash.appspot.com/o/profilePhotos%2Fcliente%2Favatar?alt=media';
+const servePhoto = (ctx) => ctx.route('https://firebasestorage.googleapis.com/**', r => r.fulfill({ status: 200, contentType: 'image/jpeg', body: readFileSync(join(SITE, 'img', 'th18_comp.jpg')) }));
+async function openProfile(page) {
+  await page.click('#sb-avatar');
+  await page.waitForSelector('#pf-card .pc-frame[data-frame]', { timeout: 15000 });
+}
+const cardLook = (page) => page.evaluate(() => {
+  const c = document.getElementById('pf-card');
+  return { theme: c.dataset.pfTheme, frame: c.querySelector('.pc-frame').dataset.frame, banner: c.querySelector('.pc-banner').dataset.banner,
+           title: (c.querySelector('.pc-title') || { textContent: '' }).textContent.trim(), root: document.getElementById('profile-root').dataset.pfTheme };
+});
+async function pick(page, kind, id) {
+  await page.click(`[data-ws-kind="${kind}"]`);
+  await page.click(`#ws-grid [data-ws-opt="${id}"]`);
+}
+const DEFAULT_LOOK = { theme: 'aldea', frame: 'dorado', banner: 'aldea', title: '', root: 'aldea' };
+
+test('perfil: vista previa sin guardar, guardar, se mantiene al cerrar sesión y restaurar predeterminada', async () => {
+  await db.doc('users/cliente').set({ photoURL: PHOTO_URL() }, { merge: true });
+  const { ctx, page } = await openAs('cliente');
+  await servePhoto(ctx);
+  await openProfile(page);
+  await page.waitForFunction(() => { const i = document.querySelector('#pf-photo img'); return i && i.complete && i.naturalWidth > 0; }, null, { timeout: 10000 });
+  assert.deepEqual(await cardLook(page), DEFAULT_LOOK, 'sin personalizar se ve el estilo de siempre');
+
+  // La foto no se deforma con ningún marco
+  const img = await page.$eval('#pf-photo img', i => { const r = i.getBoundingClientRect(); return { w: r.width, h: r.height, fit: getComputedStyle(i).objectFit, nat: i.naturalWidth / i.naturalHeight }; });
+  assert.ok(Math.abs(img.w - img.h) < 1 && img.fit === 'cover' && Math.abs(img.nat - 1) > 0.1, JSON.stringify(img));
+
+  await page.click('#pf-customize');
+  assert.ok(await page.isVisible('#pf-workshop'));
+  assert.match(await page.textContent('#ws-state'), /Guardado/);
+  assert.ok(await page.isDisabled('#ws-save'), 'nada que guardar todavía');
+  await pick(page, 'theme', 'guarida');
+  await pick(page, 'frame', 'legendario');
+  await pick(page, 'banner', 'castillo');
+  await pick(page, 'title', 'estratega');
+  const look = { theme: 'guarida', frame: 'legendario', banner: 'castillo', title: '🧠Estratega', root: 'guarida' };
+  assert.deepEqual(await cardLook(page), look, 'la ficha muestra la vista previa al momento');
+  const mini = await page.$eval('#ws-mini', c => [c.dataset.pfTheme, c.querySelector('.pc-frame').dataset.frame, c.querySelector('.pc-banner').dataset.banner, c.querySelector('.pc-title').textContent.trim()]);
+  assert.deepEqual(mini, ['guarida', 'legendario', 'castillo', '🧠Estratega']);
+  assert.match(await page.textContent('#ws-state'), /sin guardar/);
+  assert.match(await page.getAttribute('#pf-card .pc-title', 'title'), /decorativo/, 'el título se presenta como decorativo');
+  assert.match(await page.textContent('#ws-note'), /decorativos/);
+  assert.equal((await db.doc('users/cliente').get()).data().appearance, undefined, 'la vista previa no guarda nada');
+
+  // Descartar vuelve a lo guardado
+  await page.click('#ws-discard');
+  assert.deepEqual(await cardLook(page), DEFAULT_LOOK);
+  for (const [k, v] of Object.entries({ theme: 'guarida', frame: 'legendario', banner: 'castillo', title: 'estratega' })) await pick(page, k, v);
+  await page.click('#ws-save');
+  await page.waitForFunction(() => /Guardado/.test(document.getElementById('ws-state').textContent) && document.getElementById('ws-save').disabled, null, { timeout: 15000 });
+  assert.deepEqual((await db.doc('users/cliente').get()).data().appearance, { theme: 'guarida', frame: 'legendario', banner: 'castillo', title: 'estratega' });
+
+  // Cerrar sesión y volver a entrar: se mantiene
+  await page.click('#nb-logout');
+  await page.waitForFunction(() => !document.getElementById('login-overlay').classList.contains('hidden'), null, { timeout: 15000 });
+  await login(page, 'cliente');
+  await openProfile(page);
+  assert.deepEqual(await cardLook(page), look, 'la personalización se mantiene tras cerrar sesión');
+  // Y en otra sesión del navegador (otro dispositivo)
+  const other = await openAs('cliente');
+  await servePhoto(other.ctx);
+  await openProfile(other.page);
+  assert.deepEqual(await cardLook(other.page), look);
+  await other.ctx.close();
+
+  // Restaurar la apariencia predeterminada
+  await page.click('#pf-customize');
+  await page.click('#ws-reset');
+  assert.deepEqual(await cardLook(page), DEFAULT_LOOK);
+  assert.ok(await page.isDisabled('#ws-reset'));
+  await page.click('#ws-save');
+  await page.waitForFunction(() => document.getElementById('ws-save').disabled && /Guardado/.test(document.getElementById('ws-state').textContent), null, { timeout: 15000 });
+  assert.deepEqual((await db.doc('users/cliente').get()).data().appearance, { theme: 'aldea', frame: 'dorado', banner: 'aldea', title: 'ninguno' });
+  assert.deepEqual(page.errors, [], 'sin errores de JavaScript');
+  await ctx.close();
+});
+
+test('perfil: un usuario no puede cambiar la personalización de otro (ni desde la consola del navegador)', async () => {
+  await db.doc('users/prueba').set({ appearance: { theme: 'dorado', frame: 'piedra', banner: 'oro', title: 'leyenda' } }, { merge: true });
+  const before = JSON.stringify((await db.doc('users/prueba').get()).data());
+  const { ctx, page } = await openAs('cliente');
+  const v = computeVersion(SITE);
+  const result = await page.evaluate(async ([v, base]) => {
+    const { db } = await import(`/js/firebase.js?v=${v}`);
+    const fs = await import(`${base}firebase-firestore.js`);
+    const out = {};
+    for (const [k, fn] of Object.entries({
+      update: () => fs.updateDoc(fs.doc(db, 'users', 'prueba'), { appearance: { theme: 'guarida', frame: 'madera', banner: 'elixir', title: 'guerrero' }, updatedAt: fs.serverTimestamp() }),
+      merge: () => fs.setDoc(fs.doc(db, 'users', 'prueba'), { appearance: { theme: 'guarida', frame: 'madera', banner: 'elixir', title: 'guerrero' } }, { merge: true }),
+      read: () => fs.getDoc(fs.doc(db, 'users', 'prueba')),
+      unlock: () => fs.setDoc(fs.doc(db, 'userUnlocks', 'cliente'), { items: ['frame:lo-que-sea'] })
+    })) { try { await fn(); out[k] = 'ok'; } catch (e) { out[k] = e.code; } }
+    return out;
+  }, [v, '/__fb/']);
+  assert.deepEqual(result, { update: 'permission-denied', merge: 'permission-denied', read: 'permission-denied', unlock: 'permission-denied' });
+  assert.equal(JSON.stringify((await db.doc('users/prueba').get()).data()), before, 'la apariencia de otro usuario no cambió');
+  await ctx.close();
+});
+
+test('perfil en móvil: ficha, taller y vista previa caben en pantalla y se pueden usar', async () => {
+  const { ctx, page } = await openAs('prueba', devices['iPhone 13']);
+  await openProfile(page);
+  assert.equal(await cardLook(page).then(l => l.theme), 'dorado', 'carga la apariencia guardada');
+  await page.click('#pf-customize');
+  await pick(page, 'frame', 'cristal');
+  await pick(page, 'banner', 'elixir');
+  const m = await page.evaluate(() => {
+    const vw = document.documentElement.clientWidth;
+    const over = [...document.querySelectorAll('#profile-root *')].filter(e => { const r = e.getBoundingClientRect(); return r.width && r.right > vw + 1 && !e.closest('.ws-tabs'); }).map(e => e.className || e.tagName).slice(0, 5);
+    const ph = document.querySelector('#pf-photo').getBoundingClientRect();
+    const opt = document.querySelector('#ws-grid .ws-opt').getBoundingClientRect();
+    return { scrollW: document.documentElement.scrollWidth, vw, over, photo: [ph.width, ph.height], opt: [opt.width, opt.height] };
+  });
+  assert.ok(m.scrollW <= m.vw, `sin desplazamiento horizontal (${m.scrollW} > ${m.vw})`);
+  assert.deepEqual(m.over, [], 'ningún elemento se sale por la derecha');
+  assert.equal(m.photo[0], m.photo[1], 'la foto sigue siendo circular');
+  assert.ok(m.opt[0] >= 120 && m.opt[1] >= 44, 'las opciones tienen tamaño táctil');
+  assert.deepEqual(await cardLook(page).then(l => [l.frame, l.banner]), ['cristal', 'elixir']);
+  if (process.env.SHOTS) {
+    await page.screenshot({ path: join(process.env.SHOTS, 'perfil-movil.png'), fullPage: false });
+    await page.locator('#pf-workshop').screenshot({ path: join(process.env.SHOTS, 'taller-movil.png') });
+  }
+  assert.deepEqual(page.errors, []);
+  await ctx.close();
+});
+
+test('perfil en computadora: captura de cada tema (solo si se piden capturas)', { skip: !process.env.SHOTS }, async () => {
+  const { ctx, page } = await openAs('cliente', { viewport: { width: 1280, height: 900 }, deviceScaleFactor: 1 });
+  await servePhoto(ctx);
+  await openProfile(page);
+  await page.click('#pf-customize');
+  const combos = [['aldea', 'dorado', 'aldea', 'ninguno'], ['dorado', 'dorado', 'oro', 'leyenda'], ['constructor', 'piedra', 'murallas', 'constructor'],
+    ['guarida', 'madera', 'batalla', 'guerrero'], ['legendario', 'legendario', 'castillo', 'maestro'], ['arcano', 'cristal', 'elixir', 'alquimista']];
+  for (const [t, f, b, ti] of combos) {
+    await pick(page, 'theme', t); await pick(page, 'frame', f); await pick(page, 'banner', b); await pick(page, 'title', ti);
+    await page.locator('#pf-card').screenshot({ path: join(process.env.SHOTS, `ficha-${t}.png`) });
+  }
+  await page.locator('#pf-workshop').screenshot({ path: join(process.env.SHOTS, 'taller-pc.png') });
+  await page.screenshot({ path: join(process.env.SHOTS, 'perfil-pc.png'), fullPage: true });
+  await ctx.close();
 });
 
 test('si la función no responde de forma válida (p. ej. 403 sin CORS), el panel lo explica y no se modifica nada', async () => {

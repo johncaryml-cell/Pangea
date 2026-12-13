@@ -3,22 +3,27 @@
    progreso de recompensa, «Cupones disponibles» e historial.
    Solo se leen los documentos propios (lo garantizan las reglas).
 ════════════════════════════════════════════════════ */
-import { db, storage } from './firebase.js?v=ac1884ab67';
+import { db, storage } from './firebase.js?v=c61ba9f791';
 import {
-  collection, query, where, orderBy, onSnapshot, doc, updateDoc, serverTimestamp
+  collection, query, where, orderBy, onSnapshot, doc, getDoc, updateDoc, serverTimestamp
 } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore.js";
 import { ref, uploadBytes, getDownloadURL } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-storage.js";
 import { updateProfile } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-auth.js";
-import { escapeHtml, fmtDate, toMillis, initials, toast, copyText, waLink, WA_ICON, navigate } from './ui.js?v=ac1884ab67';
-import { session, onSessionChange, displayNameOf } from './session.js?v=ac1884ab67';
-import { serviceName } from './services.js?v=ac1884ab67';
-import { hydrateImages } from './reviews.js?v=ac1884ab67';
+import { escapeHtml, fmtDate, toMillis, initials, toast, copyText, waLink, WA_ICON, navigate } from './ui.js?v=c61ba9f791';
+import { session, onSessionChange, displayNameOf } from './session.js?v=c61ba9f791';
+import { serviceName } from './services.js?v=c61ba9f791';
+import { hydrateImages } from './reviews.js?v=c61ba9f791';
+import { CATALOG, KINDS, DEFAULT_APPEARANCE, FREE_IDS, findOption, isAvailable, normalizeAppearance, sameAppearance } from './appearance.js?v=c61ba9f791';
 
 let unsubs = [];
 let myReviews = [];
 let myCoupons = [];
 let boundUid = null;
 let couponsLoaded = false; // la primera lectura carga los existentes; los que lleguen después son nuevos
+let draft = { ...DEFAULT_APPEARANCE };   // apariencia en vista previa (aún sin guardar)
+let wsKind = 'theme';
+let unlocked = new Set();                // "tipo:id" desbloqueados (userUnlocks/{uid}); hoy todo es gratuito
+let savingAppearance = false;
 
 const REVIEW_STATUS = {
   pending:  ['st-pending', '⏳ Pendiente'],
@@ -77,31 +82,79 @@ export function showProfile() {
   const u = session.user;
   const name = displayNameOf();
   const photo = session.profile && session.profile.photoURL;
+  const saved = savedAppearance();
+  draft = { ...saved };
+  wsKind = 'theme';
   root.innerHTML = `
-    <div class="profile-card">
-      <div class="profile-photo" id="pf-photo" title="Cambiar foto de perfil" role="button" tabindex="0">
-        ${photo ? `<img src="${escapeHtml(photo)}" alt="Foto de perfil">` : escapeHtml(initials(name))}
-      </div>
-      <input type="file" id="pf-photo-input" accept="image/jpeg,image/png,image/webp,image/gif" hidden>
-      <div class="profile-info">
-        <div class="profile-name-row">
-          <input class="profile-name-input" id="pf-name" maxlength="30" value="${escapeHtml(name)}" aria-label="Nombre de usuario">
-          <button class="cs-btn cs-btn-gold cs-btn-sm" id="pf-save">Guardar nombre</button>
+    <div class="profile-card player-card" id="pf-card">
+      <div class="pc-banner" aria-hidden="true"></div>
+      <div class="pc-body">
+        <div class="pc-frame" title="Cambiar foto de perfil">
+          <div class="profile-photo" id="pf-photo" role="button" tabindex="0" aria-label="Cambiar foto de perfil">
+            ${photo ? `<img src="${escapeHtml(photo)}" alt="Foto de perfil">` : escapeHtml(initials(name))}
+          </div>
         </div>
-        <div class="profile-meta">
-          <span>📧 <b>${escapeHtml(u.email || '')}</b></span>
-          <span>${u.emailVerified ? '✅ Correo verificado' : '✉️ Correo sin verificar'}</span>
-          <span>📅 Miembro desde <b>${fmtDate(u.metadata.creationTime)}</b></span>
-          <span>🕓 Último acceso <b>${fmtDate(u.metadata.lastSignInTime, true)}</b></span>
-          ${session.isAdmin ? '<span class="st st-info">🛡️ Administrador</span>' : ''}
+        <input type="file" id="pf-photo-input" accept="image/jpeg,image/png,image/webp,image/gif" hidden>
+        <div class="profile-info">
+          <div class="profile-name-row">
+            <input class="profile-name-input" id="pf-name" maxlength="30" value="${escapeHtml(name)}" aria-label="Nombre de usuario">
+            <button class="cs-btn cs-btn-gold cs-btn-sm" id="pf-save">Guardar nombre</button>
+          </div>
+          <div class="pc-title-slot"></div>
+          <div class="profile-meta">
+            <span>📧 <b>${escapeHtml(u.email || '')}</b></span>
+            <span>${u.emailVerified ? '✅ Correo verificado' : '✉️ Correo sin verificar'}</span>
+            <span>📅 Miembro desde <b>${fmtDate(u.metadata.creationTime)}</b></span>
+            <span>🕓 Último acceso <b>${fmtDate(u.metadata.lastSignInTime, true)}</b></span>
+            ${session.isAdmin ? '<span class="st st-info">🛡️ Administrador</span>' : ''}
+          </div>
         </div>
+        <button class="cs-btn cs-btn-ghost cs-btn-sm pc-customize" id="pf-customize" type="button" aria-expanded="false" aria-controls="pf-workshop">🎨 Personalizar perfil</button>
       </div>
     </div>
+
+    <section class="profile-section workshop" id="pf-workshop" hidden aria-labelledby="ws-heading">
+      <h3 id="ws-heading">🎨 Taller de apariencia <span class="ws-state" id="ws-state"></span></h3>
+      <p class="ws-intro">Elige tema, marco, banner y título: verás el resultado al momento, pero nada cambia hasta que pulses <b>Guardar apariencia</b>. Es solo decoración: no da ventajas, no cuesta nada y no afecta a cupones ni recompensas.</p>
+      <div class="ws-layout">
+        <div class="ws-preview" aria-label="Vista previa">
+          <span class="ws-preview-tag">Vista previa</span>
+          <div class="player-card pc-mini" id="ws-mini">
+            <div class="pc-banner" aria-hidden="true"></div>
+            <div class="pc-body">
+              <div class="pc-frame"><div class="profile-photo">${photo ? `<img src="${escapeHtml(photo)}" alt="">` : escapeHtml(initials(name))}</div></div>
+              <div class="profile-info">
+                <div class="pc-mini-name">${escapeHtml(name)}</div>
+                <div class="pc-title-slot"></div>
+              </div>
+            </div>
+          </div>
+        </div>
+        <div class="ws-options">
+          <div class="ws-tabs" role="tablist" aria-label="Qué quieres personalizar">
+            ${WS_TABS.map(([k, label]) => `<button type="button" class="ws-tab" role="tab" data-ws-kind="${k}" aria-selected="false">${label}</button>`).join('')}
+          </div>
+          <div class="ws-grid" id="ws-grid" role="radiogroup"></div>
+          <p class="ws-note" id="ws-note"></p>
+        </div>
+      </div>
+      <div class="ws-actions">
+        <button type="button" class="cs-btn cs-btn-ghost cs-btn-sm" id="ws-reset">↺ Restaurar predeterminada</button>
+        <button type="button" class="cs-btn cs-btn-ghost cs-btn-sm" id="ws-discard">Descartar cambios</button>
+        <button type="button" class="cs-btn cs-btn-gold" id="ws-save">💾 Guardar apariencia</button>
+      </div>
+    </section>
     <div class="form-error" id="pf-errors"></div>
 
     <div class="profile-section">
       <h3>🎯 Progreso hacia tu próximo cupón</h3>
       <div class="progress-reward" id="pf-progress"><div class="skeleton" style="min-height:60px"></div></div>
+    </div>
+
+    <div class="profile-section">
+      <h3>🏆 Vitrina de logros</h3>
+      <p class="trophy-intro">Estos sí son logros reales: se consiguen con tu actividad en Clash Services.</p>
+      <div class="trophies" id="pf-trophies"></div>
     </div>
 
     <div class="profile-section">
@@ -125,8 +178,11 @@ export function showProfile() {
   photoEl.onclick = () => photoInput.click();
   photoEl.onkeydown = (e) => { if (e.key === 'Enter') photoInput.click(); };
   photoInput.onchange = () => uploadPhoto(photoInput.files[0]);
+  wireWorkshop();
+  applyAppearance(saved);
 
   subscribe();
+  loadUnlocks();
   renderDynamic();
 }
 
@@ -159,6 +215,8 @@ function renderDynamic() {
     ${hasActive ? `<br>🎟️ Ya tienes un cupón activo: tus nuevas reseñas aprobadas se guardan para la siguiente recompensa, que se generará cuando lo uses o caduque${saved ? ` (${saved} guardada(s))` : ''}.` : ''}
     ${pendingCount ? `<br>⏳ Tienes ${pendingCount} reseña(s) en revisión; cuentan cuando se aprueban.` : ''}</p>
     <button class="cs-btn cs-btn-ghost cs-btn-sm" data-nav="referencias" style="margin-top:8px">⭐ Escribir una reseña</button>`;
+
+  renderTrophies();
 
   const list = document.getElementById('pf-reviews');
   list.innerHTML = myReviews.length ? myReviews.map(r => {
@@ -222,6 +280,8 @@ async function saveName() {
     await updateProfile(session.user, { displayName: name }).catch(() => {});
     session.profile = { ...(session.profile || {}), displayName: name };
     window.dispatchEvent(new Event('cs:profile-updated'));
+    const miniName = document.querySelector('#ws-mini .pc-mini-name');
+    if (miniName) miniName.textContent = name;
     toast('✅ Nombre actualizado.', 'ok');
   } catch (e) {
     console.error(e);
@@ -244,7 +304,9 @@ async function uploadPhoto(file) {
     await updateDoc(doc(db, 'users', session.user.uid), { photoURL: url, updatedAt: serverTimestamp() });
     await updateProfile(session.user, { photoURL: url }).catch(() => {});
     session.profile = { ...(session.profile || {}), photoURL: url };
-    photoEl.innerHTML = `<img src="${url}" alt="Foto de perfil">`;
+    photoEl.innerHTML = `<img src="${escapeHtml(url)}" alt="Foto de perfil">`;
+    const mini = document.querySelector('#ws-mini .profile-photo');
+    if (mini) mini.innerHTML = `<img src="${escapeHtml(url)}" alt="">`;
     window.dispatchEvent(new Event('cs:profile-updated'));
     toast('✅ Foto de perfil actualizada.', 'ok');
   } catch (e) {
@@ -253,6 +315,157 @@ async function uploadPhoto(file) {
   } finally {
     photoEl.style.opacity = '';
   }
+}
+
+/* ══════════════ APARIENCIA: ficha de jugador, taller y vista previa ══════════════ */
+const WS_TABS = [['theme', '🏰 Temas'], ['frame', '🖼️ Marcos'], ['banner', '🏞️ Banners'], ['title', '🎖️ Títulos']];
+const WS_NOTES = {
+  theme: 'El tema cambia los colores, bordes, fondos y detalles de todo tu perfil.',
+  frame: 'El marco rodea tu foto sin recortarla ni deformarla.',
+  banner: 'El banner es el fondo de la cabecera de tu ficha.',
+  title: 'Los títulos son decorativos: los eliges tú y no representan logros conseguidos. Tus logros reales están en la «Vitrina de logros».'
+};
+
+function savedAppearance() {
+  return normalizeAppearance(session.profile && session.profile.appearance, unlocked);
+}
+
+function titleHtml(id) {
+  const o = findOption('title', id);
+  if (!o || id === 'ninguno') return '';
+  return `<span class="pc-title" title="Título decorativo elegido por el jugador (no es un logro)" aria-label="Título decorativo: ${escapeHtml(o.name)}"><i aria-hidden="true">${o.icon}</i>${escapeHtml(o.name)}</span>`;
+}
+
+/** Aplica una apariencia a la ficha principal, a la vista previa y a los acentos del perfil. */
+function applyAppearance(a) {
+  const root = document.getElementById('profile-root');
+  if (!root) return;
+  root.dataset.pfTheme = a.theme;
+  root.querySelectorAll('.player-card').forEach(card => {
+    card.dataset.pfTheme = a.theme;
+    card.querySelector('.pc-banner').dataset.banner = a.banner;
+    card.querySelector('.pc-frame').dataset.frame = a.frame;
+    card.querySelector('.pc-title-slot').innerHTML = titleHtml(a.title);
+  });
+}
+
+function wireWorkshop() {
+  const ws = document.getElementById('pf-workshop');
+  const toggle = document.getElementById('pf-customize');
+  toggle.onclick = () => {
+    const open = ws.hidden;
+    ws.hidden = !open;
+    toggle.setAttribute('aria-expanded', String(open));
+    toggle.textContent = open ? '✖ Cerrar taller' : '🎨 Personalizar perfil';
+    if (open) { renderWorkshop(); ws.scrollIntoView({ behavior: 'smooth', block: 'start' }); }
+  };
+  ws.addEventListener('click', (e) => {
+    const tab = e.target.closest('[data-ws-kind]');
+    if (tab) { wsKind = tab.dataset.wsKind; renderWorkshop(); return; }
+    const opt = e.target.closest('[data-ws-opt]');
+    if (opt && !opt.disabled) {
+      draft = { ...draft, [wsKind]: opt.dataset.wsOpt };
+      applyAppearance(draft);
+      renderWorkshop();
+    }
+  });
+  document.getElementById('ws-reset').onclick = () => { draft = { ...DEFAULT_APPEARANCE }; applyAppearance(draft); renderWorkshop(); };
+  document.getElementById('ws-discard').onclick = () => { draft = savedAppearance(); applyAppearance(draft); renderWorkshop(); };
+  document.getElementById('ws-save').onclick = saveAppearance;
+}
+
+function optionPreview(kind, o) {
+  if (kind === 'theme') return `<span class="sw-theme" data-pf-theme="${o.id}"><i></i><i></i><i></i></span>`;
+  if (kind === 'frame') return `<span class="pc-frame sw-frame" data-frame="${o.id}"><span class="profile-photo">${escapeHtml(initials(displayNameOf()))}</span></span>`;
+  if (kind === 'banner') return `<span class="pc-banner sw-banner" data-banner="${o.id}"></span>`;
+  return `<span class="sw-title">${o.id === 'ninguno' ? '<em>Sin título</em>' : `<span class="pc-title"><i aria-hidden="true">${o.icon}</i>${escapeHtml(o.name)}</span>`}</span>`;
+}
+
+function renderWorkshop() {
+  const grid = document.getElementById('ws-grid');
+  if (!grid) return;
+  document.querySelectorAll('#pf-workshop [data-ws-kind]').forEach(t => {
+    const on = t.dataset.wsKind === wsKind;
+    t.classList.toggle('on', on);
+    t.setAttribute('aria-selected', String(on));
+  });
+  grid.dataset.kind = wsKind;
+  grid.setAttribute('aria-label', WS_TABS.find(t => t[0] === wsKind)[1]);
+  grid.innerHTML = CATALOG[wsKind].map(o => {
+    const sel = draft[wsKind] === o.id;
+    const ok = isAvailable(wsKind, o.id, unlocked);
+    return `<button type="button" class="ws-opt ${sel ? 'on' : ''} ${ok ? '' : 'locked'}" role="radio" aria-checked="${sel}" data-ws-opt="${o.id}" ${ok ? '' : 'disabled'}>
+        ${optionPreview(wsKind, o)}
+        <b>${optionLabel(wsKind, o)}</b>
+        ${o.desc ? `<small>${escapeHtml(o.desc)}</small>` : ''}
+        ${ok ? '' : `<small class="ws-lock">🔒 ${escapeHtml(o.unlock.label || 'Se desbloquea en promociones o recompensas')}</small>`}
+      </button>`;
+  }).join('');
+  document.getElementById('ws-note').textContent = WS_NOTES[wsKind];
+  const saved = savedAppearance();
+  const dirty = !sameAppearance(draft, saved);
+  const isDefault = sameAppearance(draft, DEFAULT_APPEARANCE);
+  const st = document.getElementById('ws-state');
+  st.textContent = dirty ? '● Vista previa sin guardar' : '✔ Guardado';
+  st.classList.toggle('dirty', dirty);
+  document.getElementById('ws-save').disabled = !dirty || savingAppearance;
+  document.getElementById('ws-discard').disabled = !dirty;
+  document.getElementById('ws-reset').disabled = isDefault;
+  document.getElementById('pf-workshop').classList.toggle('dirty', dirty);
+}
+function optionLabel(kind, o) { return `${kind === 'title' ? '' : o.icon + ' '}${escapeHtml(o.name)}`; }
+
+async function saveAppearance() {
+  if (savingAppearance || !session.user) return;
+  const value = normalizeAppearance(draft, unlocked);
+  savingAppearance = true;
+  const btn = document.getElementById('ws-save');
+  btn.disabled = true;
+  try {
+    await updateDoc(doc(db, 'users', session.user.uid), { appearance: value, updatedAt: serverTimestamp() });
+    session.profile = { ...(session.profile || {}), appearance: value };
+    window.dispatchEvent(new Event('cs:profile-updated'));
+    toast('✅ Apariencia guardada. ¡Así verás tu perfil cada vez que entres!', 'ok');
+  } catch (e) {
+    console.error(e);
+    toast('No se pudo guardar la apariencia. Inténtalo de nuevo.', 'err');
+  } finally {
+    savingAppearance = false;
+    renderWorkshop();
+  }
+}
+
+/** Desbloqueos futuros: solo se consultan si el catálogo tiene opciones bloqueables. */
+async function loadUnlocks() {
+  const hasLocked = KINDS.some(k => CATALOG[k].length !== FREE_IDS[k].length);
+  if (!hasLocked || !session.user) return;
+  try {
+    const wasDirty = !sameAppearance(draft, savedAppearance());
+    const snap = await getDoc(doc(db, 'userUnlocks', session.user.uid));
+    unlocked = new Set(snap.exists() && Array.isArray(snap.data().items) ? snap.data().items : []);
+    if (!wasDirty) { draft = savedAppearance(); applyAppearance(draft); }
+    renderWorkshop();
+  } catch (e) { console.warn('No se pudieron leer los desbloqueos', e.code || e); }
+}
+
+/* Logros reales (derivados de tus reseñas y cupones; nunca se eligen) */
+function renderTrophies() {
+  const el = document.getElementById('pf-trophies');
+  if (!el) return;
+  const approved = myReviews.filter(r => r.status === 'approved').length;
+  const list = [
+    ['🛡️', 'Aldeano registrado', 'Creaste tu cuenta en Clash Services.', true],
+    ['✍️', 'Primera reseña', 'Envía tu primera reseña.', myReviews.length >= 1],
+    ['⭐', 'Reseña aprobada', 'Consigue que aprueben una reseña.', approved >= 1],
+    ['🏅', 'Tres aprobadas', 'Alcanza 3 reseñas aprobadas.', approved >= 3],
+    ['🎟️', 'Primer cupón', 'Obtén tu primer cupón de recompensa.', myCoupons.length >= 1]
+  ];
+  el.innerHTML = list.map(([icon, name, how, got]) => `
+    <div class="trophy ${got ? 'got' : ''}" title="${escapeHtml(how)}">
+      <span class="trophy-ic" aria-hidden="true">${got ? icon : '🔒'}</span>
+      <b>${escapeHtml(name)}</b>
+      <small>${got ? 'Conseguido' : escapeHtml(how)}</small>
+    </div>`).join('');
 }
 
 export { navigate };

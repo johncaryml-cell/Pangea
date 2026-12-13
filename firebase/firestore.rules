@@ -28,6 +28,31 @@ service cloud.firestore {
              (!('bio' in d) || (d.bio is string && d.bio.size() <= 200));
     }
 
+    /* ── Apariencia del perfil (solo estética; ver js/appearance.js) ──
+       Opciones gratuitas: deben coincidir con FREE_IDS de js/appearance.js (lo comprueba una prueba).
+       Opciones futuras desbloqueables: "<tipo>:<id>" en userUnlocks/{uid}.items (solo lo escribe el servidor). */
+    function freeCosmetics() {
+      return {
+        'theme':  ['aldea', 'dorado', 'constructor', 'guarida', 'legendario', 'arcano'],
+        'frame':  ['madera', 'piedra', 'dorado', 'cristal', 'legendario'],
+        'banner': ['aldea', 'murallas', 'castillo', 'elixir', 'oro', 'batalla'],
+        'title':  ['ninguno', 'guerrero', 'constructor', 'estratega', 'leyenda', 'coleccionista', 'maestro', 'defensor', 'alquimista']
+      };
+    }
+    function cosmeticOk(uid, kind, v) {
+      return v is string && v.size() <= 32 && (
+        v in freeCosmetics()[kind] ||
+        (exists(/databases/$(database)/documents/userUnlocks/$(uid)) &&
+         (kind + ':' + v) in get(/databases/$(database)/documents/userUnlocks/$(uid)).data.items));
+    }
+    function validAppearance(uid, a) {
+      return a is map &&
+        a.keys().hasOnly(['theme', 'frame', 'banner', 'title']) &&
+        a.keys().hasAll(['theme', 'frame', 'banner', 'title']) &&
+        cosmeticOk(uid, 'theme', a.theme) && cosmeticOk(uid, 'frame', a.frame) &&
+        cosmeticOk(uid, 'banner', a.banner) && cosmeticOk(uid, 'title', a.title);
+    }
+
     /* ── Perfiles: cada usuario solo lee/edita el suyo ── */
     match /users/{uid} {
       allow read: if isSelf(uid) || isAdmin();
@@ -37,10 +62,18 @@ service cloud.firestore {
         && request.resource.data.createdAt == request.time
         && request.resource.data.updatedAt == request.time;
       allow update: if isSelf(uid)
-        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['displayName', 'photoURL', 'bio', 'updatedAt'])
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['displayName', 'photoURL', 'bio', 'appearance', 'updatedAt'])
         && validProfile(request.resource.data)
+        && (!request.resource.data.diff(resource.data).affectedKeys().hasAny(['appearance'])
+            || validAppearance(uid, request.resource.data.appearance))
         && request.resource.data.updatedAt == request.time;
       allow delete: if false;
+    }
+
+    /* ── Desbloqueos de apariencia (futuras promociones/recompensas): solo los escribe el servidor ── */
+    match /userUnlocks/{uid} {
+      allow read: if isSelf(uid) || isAdmin();
+      allow write: if false;
     }
 
     /* ── Reseñas privadas (todas, con su estado e imagen de prueba) ── */
