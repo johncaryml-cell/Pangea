@@ -9,7 +9,7 @@ import { collection, query, orderBy, limit, onSnapshot } from "https://www.gstat
 import { ref, uploadBytesResumable, getDownloadURL } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-storage.js";
 import { escapeHtml, fmtDate, initials, observeReveals, toast } from './ui.js';
 import { session, displayNameOf } from './session.js';
-import { serviceName } from './services.js';
+import { serviceName, getServices, REVIEWABLE_EXTRA } from './services.js';
 
 const MAX_BYTES = 5 * 1024 * 1024;
 const MIN_BYTES = 1024;
@@ -29,8 +29,8 @@ export function hydrateImages(root) {
   });
 }
 
-/* ── Tarjeta pública ── */
-export function reviewCard(r) {
+/* ── Tarjeta pública (sin la etiqueta del servicio cuando ya está dentro de su grupo) ── */
+export function reviewCard(r, { showService = true } = {}) {
   const img = r.imagePath
     ? `<img class="rv-img" data-path="${escapeHtml(r.imagePath)}" alt="Prueba del servicio de ${escapeHtml(r.authorName)}" loading="lazy" data-zoom>`
     : (r.imageUrl ? `<img class="rv-img" src="${escapeHtml(r.imageUrl)}" alt="Prueba del servicio de ${escapeHtml(r.authorName)}" loading="lazy" data-zoom>` : '');
@@ -44,8 +44,7 @@ export function reviewCard(r) {
           <div class="rv-verified">${r.legacy ? '⭐ Reseña' : '✅ Reseña verificada por el equipo'}</div>
         </div>
       </div>
-      <span class="rv-service">${escapeHtml(r.serviceName || serviceName(r.serviceId) || 'Servicio')}</span>
-      <div class="rv-stars" aria-hidden="true">★★★★★</div>
+      ${showService ? `<span class="rv-service">${escapeHtml(r.serviceName || serviceName(r.serviceId) || 'Servicio')}</span>` : ''}
       <p class="rv-opinion">${escapeHtml(r.opinion)}</p>
       ${r.serviceDescription ? `<p class="rv-desc">${escapeHtml(r.serviceDescription)}</p>` : ''}
       ${img}
@@ -53,21 +52,76 @@ export function reviewCard(r) {
     </article>`;
 }
 
-/* ── Suscripción en tiempo real a las reseñas aprobadas ── */
+/* ── Reseñas públicas: SOLO la colección publicReviews, que únicamente
+      escribe la Cloud Function approveReview (las pendientes nunca llegan aquí) ── */
+const PER_GROUP = 6;
 let unsubPublic = null;
+let publicList = null;
+let filter = 'all';
+const expanded = new Set();
+
+function reviewGroups(list) {
+  const catalog = [...getServices(), ...REVIEWABLE_EXTRA.map(s => ({ ...s, icon: '🏰' }))];
+  const map = new Map(catalog.map(s => [s.id, { id: s.id, titulo: s.titulo, icon: s.icon || '⭐', items: [] }]));
+  const others = { id: 'otros', titulo: 'Otros servicios', icon: '⭐', items: [] };
+  for (const r of list) (map.get(r.serviceId) || others).items.push(r);
+  const groups = [...map.values()];
+  if (others.items.length) groups.push(others);
+  return groups;
+}
+
+export function renderPublicReviews() {
+  const listEl = document.getElementById('reviews-list');
+  const filterEl = document.getElementById('reviews-filter');
+  if (!listEl || !publicList) return;
+  const groups = reviewGroups(publicList);
+  const withReviews = groups.filter(g => g.items.length);
+  const empty = groups.filter(g => !g.items.length && g.id !== 'otros');
+  if (filter !== 'all' && !withReviews.some(g => g.id === filter)) filter = 'all';
+
+  if (filterEl) {
+    filterEl.innerHTML = withReviews.length ? [
+      `<button type="button" class="chip-btn ${filter === 'all' ? 'active' : ''}" data-rv-filter="all">Todos <span>${publicList.length}</span></button>`,
+      ...withReviews.map(g => `<button type="button" class="chip-btn ${filter === g.id ? 'active' : ''}" data-rv-filter="${escapeHtml(g.id)}">${escapeHtml(g.icon)} ${escapeHtml(g.titulo)} <span>${g.items.length}</span></button>`)
+    ].join('') : '';
+  }
+
+  if (!withReviews.length) {
+    listEl.innerHTML = '<p class="rv-empty">Aún no hay reseñas publicadas. ¡Sé el primero en compartir tu experiencia!</p>';
+    return;
+  }
+  const shown = filter === 'all' ? withReviews : withReviews.filter(g => g.id === filter);
+  listEl.innerHTML = shown.map(g => {
+    const all = expanded.has(g.id) || filter !== 'all';
+    const items = all ? g.items : g.items.slice(0, PER_GROUP);
+    return `
+      <section class="rv-group" id="rv-group-${escapeHtml(g.id)}" aria-labelledby="rv-title-${escapeHtml(g.id)}">
+        <h3 class="rv-group-title" id="rv-title-${escapeHtml(g.id)}"><span aria-hidden="true">${escapeHtml(g.icon)}</span> ${escapeHtml(g.titulo)} <span class="count">${g.items.length}</span></h3>
+        <div class="reviews-grid">${items.map(r => reviewCard(r, { showService: g.id === 'otros' })).join('')}</div>
+        ${!all && g.items.length > PER_GROUP ? `<button type="button" class="cs-btn cs-btn-ghost cs-btn-sm rv-more" data-rv-more="${escapeHtml(g.id)}">Ver las ${g.items.length} reseñas de este servicio</button>` : ''}
+      </section>`;
+  }).join('') + (filter === 'all' && empty.length ? `
+      <p class="rv-empty-groups">Aún no hay experiencias publicadas para: ${empty.map(g => escapeHtml(g.titulo)).join(' · ')}.</p>` : '');
+  hydrateImages(listEl);
+  observeReveals(listEl);
+}
+
+document.addEventListener('click', (e) => {
+  const f = e.target.closest('[data-rv-filter]');
+  if (f) { filter = f.dataset.rvFilter; renderPublicReviews(); return; }
+  const m = e.target.closest('[data-rv-more]');
+  if (m) { expanded.add(m.dataset.rvMore); renderPublicReviews(); }
+});
+
 export function startPublicReviews() {
   if (unsubPublic) return;
-  const q = query(collection(db, 'publicReviews'), orderBy('approvedAt', 'desc'), limit(60));
+  const q = query(collection(db, 'publicReviews'), orderBy('approvedAt', 'desc'), limit(200));
   unsubPublic = onSnapshot(q, snap => {
-    const list = snap.docs.map(d => ({ id: d.id, ...d.data() }));
-    const full = document.getElementById('reviews-list');
-    const home = document.getElementById('home-reviews');
-    const empty = '<p class="rv-empty">Aún no hay reseñas publicadas. ¡Sé el primero en compartir tu experiencia!</p>';
-    if (full) { full.innerHTML = list.length ? list.map(reviewCard).join('') : empty; hydrateImages(full); observeReveals(full); }
-    if (home) { home.innerHTML = list.length ? list.slice(0, 6).map(reviewCard).join('') : empty; hydrateImages(home); observeReveals(home); }
-    const services = new Set(list.map(r => r.serviceId || r.serviceName)).size;
-    document.querySelectorAll('[data-stat="reviews"]').forEach(el => el.textContent = list.length >= 60 ? '60+' : String(list.length));
+    publicList = snap.docs.map(d => ({ id: d.id, ...d.data() }));
+    const services = new Set(publicList.map(r => r.serviceId || r.serviceName)).size;
+    document.querySelectorAll('[data-stat="reviews"]').forEach(el => el.textContent = publicList.length >= 200 ? '200+' : String(publicList.length));
     document.querySelectorAll('[data-stat="services"]').forEach(el => el.textContent = String(services));
+    renderPublicReviews();
   }, err => {
     console.error(err);
     const full = document.getElementById('reviews-list');

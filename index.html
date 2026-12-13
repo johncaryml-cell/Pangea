@@ -38,101 +38,49 @@
 ════════════════════════════════════════ -->
 <div id="app">
 
-  <nav id="navbar">
-    <div class="nb-logo" id="nb-logo" title="Inicio">
-      <span class="nb-bolt">⚡</span><span class="y">CLASH</span> <span class="r">SERVICES</span>
-      <span class="badge">PANEL</span>
+  <!-- Cabecera mínima: solo logo y cuenta. La navegación son las 2 pestañas de abajo. -->
+  <header class="site-header">
+    <div class="brand" id="brand" tabindex="0" role="button" aria-label="Clash Services — ir a Servicios">
+      <span class="brand-bolt" aria-hidden="true">⚡</span><span class="y">CLASH</span>&nbsp;<span class="r">SERVICES</span>
     </div>
-
-    <button class="nb-burger" id="nb-burger" aria-label="Abrir menú">
-      <span></span><span></span><span></span>
-    </button>
-
-    <!-- Menú por defecto: si site.json trae "navbar", se reemplaza (Servicios y Reseñas se añaden siempre) -->
-    <div class="nb-links" id="nb-links">
-      <div class="nb-item active" data-view="home" tabindex="0" role="button"><span class="icon">🏠</span> Home</div>
-      <div class="nb-item" data-view="servicios" tabindex="0" role="button"><span class="icon">🧰</span> Servicios</div>
-      <div class="nb-item" data-view="capital" tabindex="0" role="button"><span class="icon">💰</span> Capital</div>
-      <div class="nb-item" data-view="ll" tabindex="0" role="button"><span class="icon">⚔️</span> Liga Leg.</div>
-      <div class="nb-item" data-view="muros" tabindex="0" role="button"><span class="icon">🧱</span> Muros</div>
-      <div class="nb-item" data-view="bases" tabindex="0" role="button"><span class="icon">🏰</span> Bases VIP</div>
-      <div class="nb-item" data-view="cuentas" tabindex="0" role="button"><span class="icon">👑</span> Cuentas</div>
-      <div class="nb-item" data-view="referencias" tabindex="0" role="button"><span class="icon">⭐</span> Reseñas</div>
-      <div class="nb-item" data-view="soporte" tabindex="0" role="button"><span class="icon">💬</span> Soporte</div>
-      <div class="nb-item" data-view="terminos" tabindex="0" role="button"><span class="icon">📋</span> Términos</div>
-    </div>
-
-    <div class="nb-user">
-      <button class="nb-admin" id="nb-admin" type="button" title="Panel de administración">🛡️ Admin</button>
+    <div class="account">
+      <button class="nb-admin" id="nb-admin" type="button" title="Panel de administración">🛡️ <span>Admin</span></button>
       <button class="nb-avatar" id="sb-avatar" type="button" title="Mi perfil" aria-label="Mi perfil">?</button>
-      <span id="sb-email-short" class="nb-email-short"></span>
       <span class="nb-logout" id="nb-logout" role="button" tabindex="0">Salir</span>
     </div>
+  </header>
+
+  <!-- Los DOS apartados principales -->
+  <nav class="main-tabs" aria-label="Apartados principales">
+    <button class="main-tab active" type="button" data-nav="servicios" data-main="servicios">🧰 Servicios</button>
+    <button class="main-tab" type="button" data-nav="referencias" data-main="referencias">⭐ Reseñas <span class="tab-count" data-stat="reviews">0</span></button>
   </nav>
 
   <main id="content">
 
-    <!-- ════════════ HOME ════════════ -->
-    <div class="view active" id="view-home">
-      <div class="home-wrap">
-
-        <div class="home-hero">
-          <span class="home-hero-tag" id="inicio-titulo-principal">⚡ PANEL DE SERVICIOS</span>
-          <h1>Bienvenido a <span class="y">Clash Services</span>, <span id="home-user-name">Clasher</span> 👋</h1>
-          <p class="home-hero-sub" id="inicio-subtitulo">
-            Tu base, tu clan y tus cuentas — todo gestionado en un solo lugar.
-            <strong>Elige el servicio abajo</strong> para cotizar, comprar o dar seguimiento a tu pedido.
-          </p>
-        </div>
-
-        <div class="home-banner">
-          <span class="coup-icon">🎁</span>
-          <div class="home-banner-text">
-            <strong>Gana un cupón del 10% 🎟️</strong><br>
-            Consigue 3 reseñas aprobadas de 3 servicios diferentes y el sistema te genera un cupón personal para tu siguiente compra.
-          </div>
-          <button type="button" class="btn-wa-big" data-nav="referencias" style="white-space:nowrap;font-size:1rem;padding:10px 20px;background:linear-gradient(135deg,var(--gold),#d49400);color:#1a0e00;box-shadow:0 4px 20px #f5c51866;">⭐ Dejar reseña</button>
-        </div>
-
-        <div class="home-section-title">⚡ Nuestros servicios</div>
-        <div class="home-cards-grid" id="home-services"></div>
-
-        <div class="home-section-title">⭐ Lo que dicen nuestros clientes</div>
-        <div class="reviews-stats">
-          <div class="stat-pill"><b data-stat="reviews">0</b><span>reseñas verificadas</span></div>
-          <div class="stat-pill"><b data-stat="services">0</b><span>servicios valorados</span></div>
-          <div class="stat-pill"><b>100%</b><span>revisadas por el equipo con prueba</span></div>
-        </div>
-        <div class="home-reviews"><div class="reviews-grid" id="home-reviews"><div class="skeleton"></div><div class="skeleton"></div></div></div>
-        <div style="padding:6px 28px 0;"><button class="cs-btn cs-btn-ghost" data-nav="referencias">Ver todas las reseñas →</button></div>
-
-        <div class="home-section-title">📋 Cómo funciona</div>
-        <div class="home-banner" style="border-color:var(--stone2);background:linear-gradient(135deg,var(--dark3),var(--dark2));">
-          <span class="coup-icon">🧭</span>
-          <div class="home-banner-text" style="color:var(--textdim);">
-            <strong style="color:var(--gold2);">1.</strong> Elige un servicio y pide tu cotización por WhatsApp.
-            <strong style="color:var(--gold2);">2.</strong> Recibe tu servicio.
-            <strong style="color:var(--gold2);">3.</strong> Deja tu reseña con una imagen de prueba.
-            <strong style="color:var(--gold2);">4.</strong> Con 3 reseñas aprobadas de servicios diferentes, obtienes un cupón del 10%.
-          </div>
-        </div>
-
-      </div>
-    </div>
-
     <!-- ════════════ SERVICIOS ════════════ -->
-    <div class="view view-bg" id="view-servicios" style="--view-bg-img:var(--bg-bases);">
-      <div class="section-header">
-        <h2><span class="y">Nuestros</span> <span class="r">Servicios</span></h2>
-        <p>Todos los precios se cotizan de forma personalizada. Escríbenos por WhatsApp (+1 829-539-5068) y te respondemos con el precio.</p>
+    <div class="view view-bg active" id="view-servicios" style="--view-bg-img:var(--bg-bases);">
+      <div class="section-intro">
+        <span class="intro-tag" id="inicio-titulo-principal">⚡ PANEL DE SERVICIOS</span>
+        <h1>Hola, <span class="y" id="home-user-name">Clasher</span> 👋</h1>
+        <p id="inicio-subtitulo">Tu base, tu clan y tus cuentas — todo gestionado en un solo lugar. Elige un servicio y pide tu cotización por WhatsApp.</p>
+        <p class="intro-note">💬 Todos los precios se cotizan de forma personalizada · 🎟️ 3 reseñas aprobadas de 3 servicios diferentes = cupón del 10 %</p>
       </div>
       <div class="services-grid" id="services-grid"></div>
+      <div class="extra-row">
+        <button type="button" class="extra-card" data-nav="bases">
+          <span class="extra-icon" aria-hidden="true">🏰</span>
+          <span><b>Bases VIP</b><small>Tu nombre formado con muros en la aldea</small></span>
+          <span class="extra-arrow" aria-hidden="true">→</span>
+        </button>
+      </div>
     </div>
 
     <!-- ════════════ CAPITAL DEL CLAN ════════════ -->
     <div class="view hero-view" id="view-capital">
       <div class="hero-bg" style="background:var(--bg-capital);"></div>
       <div class="hero-content">
+        <button type="button" class="back-btn" data-nav="servicios">← Volver a Servicios</button>
         <span class="hero-tag">💰 MEJORA DE LA CAPITAL</span>
         <h1 class="hero-title"><span class="y">Capital</span><br><span class="r">del Clan</span></h1>
         <p class="hero-phrase">
@@ -147,6 +95,7 @@
     <div class="view hero-view" id="view-ll">
       <div class="hero-bg" style="background:var(--bg-ll);"></div>
       <div class="hero-content">
+        <button type="button" class="back-btn" data-nav="servicios">← Volver a Servicios</button>
         <span class="hero-tag">⚔️ LIGA LEGENDARIA</span>
         <h1 class="hero-title"><span class="y">Bases</span><br><span class="r">Liga Legendaria</span></h1>
         <p class="hero-phrase">
@@ -168,6 +117,7 @@
     <div class="view hero-view" id="view-muros">
       <div class="hero-bg" style="background:var(--bg-muros);"></div>
       <div class="hero-content">
+        <button type="button" class="back-btn" data-nav="servicios">← Volver a Servicios</button>
         <span class="hero-tag">🧱 MAXEO DE MURALLAS</span>
         <h1 class="hero-title"><span class="y">Subida</span><br><span class="r">de Muros</span></h1>
         <p class="hero-phrase">
@@ -185,6 +135,7 @@
     <!-- ════════════ BASES VIP ════════════ -->
     <div class="view view-bg" id="view-bases" style="--view-bg-img:var(--bg-bases);">
       <div class="section-header">
+        <button type="button" class="back-btn" data-nav="servicios">← Volver a Servicios</button>
         <h2><span class="y">Bases</span> <span class="r">VIP</span></h2>
         <p>Tu nombre formado con muros en la aldea. Solicita tu cotización por WhatsApp.</p>
       </div>
@@ -195,6 +146,7 @@
     <!-- ════════════ CUENTAS ════════════ -->
     <div class="view view-bg" id="view-cuentas" style="--view-bg-img:var(--bg-cuentas);">
       <div class="section-header">
+        <button type="button" class="back-btn" data-nav="servicios">← Volver a Servicios</button>
         <h2><span class="y">Venta de</span> <span class="r">Cuentas</span></h2>
         <p>Cuentas con héroes al nivel indicado. Consulta el precio por WhatsApp.</p>
       </div>
@@ -204,34 +156,39 @@
 
     <!-- ════════════ RESEÑAS ════════════ -->
     <div class="view view-bg" id="view-referencias" style="--view-bg-img:var(--bg-referencias);">
-      <div class="section-header">
-        <h2><span class="y">Reseñas</span> <span class="r">y Experiencias</span></h2>
-        <p>Opiniones reales de clientes, verificadas por nuestro equipo con una imagen de prueba.</p>
-      </div>
-      <div class="refs-wrap" style="margin:0 auto;">
-        <div class="coupon-banner">
-          <span class="coup-icon">🎁</span>
-          <div class="coupon-banner-text">
-            <h3>3 reseñas aprobadas de 3 servicios diferentes = cupón del 10% 🎟️</h3>
-            <p>El cupón es personal, se genera automáticamente, vale 30 días y se usa una sola vez en tu siguiente compra. Lo verás en tu perfil.</p>
-          </div>
+      <div class="section-intro">
+        <span class="intro-tag">⭐ RESEÑAS VERIFICADAS</span>
+        <h1>Experiencias de <span class="y">clientes</span></h1>
+        <p>Solo se publican las reseñas que nuestro equipo revisa y aprueba con una imagen de prueba.</p>
+        <div class="reviews-stats">
+          <div class="stat-pill"><b data-stat="reviews">0</b><span>reseñas publicadas</span></div>
+          <div class="stat-pill"><b data-stat="services">0</b><span>servicios valorados</span></div>
         </div>
+      </div>
 
-        <div class="refs-layout">
-          <div>
+      <div class="refs-wrap">
+        <!-- Escribir reseña (plegable para no recargar la página) -->
+        <div class="write-box">
+          <div class="write-head">
+            <div>
+              <b>¿Ya recibiste tu servicio?</b>
+              <small>Deja tu reseña con una imagen de prueba. Con 3 reseñas aprobadas de 3 servicios diferentes obtienes un cupón del 10 % (válido 30 días, un solo uso).</small>
+            </div>
+            <button type="button" class="cs-btn cs-btn-gold" id="write-toggle" aria-expanded="false" aria-controls="write-panel">✍️ Escribir una reseña</button>
+          </div>
+          <div class="write-panel" id="write-panel" hidden>
             <div class="ref-form" id="ref-form" style="display:none;">
-              <h3>📝 DEJAR UNA RESEÑA</h3>
               <label for="ref-name">Tu nombre <span class="req">*</span></label>
               <input class="ref-input" type="text" id="ref-name" maxlength="40" placeholder="Ej. ClasherPro123"/>
-              <label for="ref-service">Servicio contratado <span class="req">*</span></label>
+              <label for="ref-service">Servicio sobre el que opinas <span class="req">*</span></label>
               <select class="ref-input" id="ref-service"></select>
-              <label for="ref-desc">Descripción del servicio <span class="req">*</span></label>
+              <label for="ref-desc">Descripción del servicio recibido <span class="req">*</span></label>
               <textarea class="ref-textarea" id="ref-desc" maxlength="600" placeholder="¿Qué se hizo? Ej.: subida de 60 muros a nivel 17 en mi cuenta TH16" style="min-height:70px"></textarea>
               <label for="ref-comment">Tu opinión o experiencia <span class="req">*</span></label>
               <textarea class="ref-textarea" id="ref-comment" maxlength="1200" placeholder="Cuéntanos cómo fue tu experiencia…"></textarea>
               <div class="drop-zone" id="ref-drop" tabindex="0" role="button">📷 <b>Imagen de prueba (obligatoria)</b><br>Toca o arrastra aquí una captura que demuestre que recibiste el servicio</div>
               <input type="file" id="ref-img-input" accept="image/jpeg,image/png,image/webp,image/gif" hidden/>
-              <p class="field-hint">JPG, PNG, WEBP o GIF · máx. 5 MB. La imagen solo se publica si el equipo lo aprueba; no incluyas datos privados.</p>
+              <p class="field-hint">JPG, PNG, WEBP o GIF · máx. 5 MB. Tu reseña quedará <b>pendiente</b> hasta que el equipo la revise; no incluyas datos privados en la imagen.</p>
               <div class="progress" id="ref-progress"><i></i></div>
               <div class="form-error" id="ref-error" aria-live="polite"></div>
               <button class="btn-ref-submit" id="ref-submit-btn" type="button" style="width:100%">⭐ Enviar reseña</button>
@@ -239,27 +196,19 @@
             <div class="ref-form" id="ref-form-locked" style="text-align:center;">
               <p style="color:var(--textdim);font-size:.95rem;">🔒 Inicia sesión para dejar tu reseña.</p>
             </div>
-            <div class="rules-box">
-              <h4>🛡️ Cómo verificamos las reseñas</h4>
-              <ul>
-                <li>Todas las reseñas pasan por revisión antes de publicarse.</li>
-                <li>Solo se aceptan con imagen de prueba del servicio recibido.</li>
-                <li>Las reseñas duplicadas o falsas se rechazan y no cuentan para cupones.</li>
-                <li>Puedes seguir el estado de tus reseñas desde tu perfil.</li>
-              </ul>
-            </div>
-          </div>
-          <div>
-            <div class="reviews-title">💬 RESEÑAS VERIFICADAS</div>
-            <div class="reviews-grid" id="reviews-list"><div class="skeleton"></div><div class="skeleton"></div></div>
           </div>
         </div>
+
+        <!-- Filtro por servicio + reseñas agrupadas (se rellena en js/reviews.js) -->
+        <div class="reviews-filter" id="reviews-filter" role="toolbar" aria-label="Filtrar reseñas por servicio"></div>
+        <div id="reviews-list"><div class="skeleton"></div></div>
       </div>
     </div>
 
     <!-- ════════════ SOPORTE ════════════ -->
     <div class="view view-bg" id="view-soporte" style="--view-bg-img:var(--bg-soporte);">
       <div class="section-header">
+        <button type="button" class="back-btn" data-nav="servicios">← Volver a Servicios</button>
         <h2><span class="y">Soporte</span> <span class="r">Directo</span></h2>
         <p>Accede a soporte inmediato mediante nuestro chat en vivo o WhatsApp.</p>
       </div>
@@ -285,6 +234,7 @@
     <!-- ════════════ TÉRMINOS ════════════ -->
     <div class="view" id="view-terminos">
       <div class="terms-wrap">
+        <button type="button" class="back-btn" data-nav="servicios">← Volver a Servicios</button>
         <h2 id="terminos-titulo">Términos y Condiciones</h2>
         <p class="terms-sub" id="terminos-sub">⚔️ CLASH SERVICES — Última actualización: 2026</p>
 
@@ -363,6 +313,7 @@
     <!-- ════════════ PERFIL ════════════ -->
     <div class="view view-bg" id="view-perfil" style="--view-bg-img:var(--bg-referencias);">
       <div class="section-header">
+        <button type="button" class="back-btn" data-nav="servicios">← Volver a Servicios</button>
         <h2><span class="y">Mi</span> <span class="r">Perfil</span></h2>
         <p>Tus datos, tus reseñas y tus cupones de recompensa.</p>
       </div>
@@ -372,6 +323,7 @@
     <!-- ════════════ ADMIN ════════════ -->
     <div class="view view-bg" id="view-admin" style="--view-bg-img:var(--bg-soporte);">
       <div class="section-header">
+        <button type="button" class="back-btn" data-nav="servicios">← Volver a Servicios</button>
         <h2><span class="y">Panel de</span> <span class="r">Administración</span></h2>
         <p>Moderación de reseñas, gestión y verificación de cupones, usuarios y registros de seguridad.</p>
       </div>
@@ -379,6 +331,13 @@
     </div>
 
   </main>
+
+  <footer class="site-footer">
+    <a href="#" data-nav="soporte">💬 Soporte</a>
+    <a href="#" data-nav="terminos">📋 Términos y condiciones</a>
+    <a href="https://wa.me/18295395068" target="_blank" rel="noopener">📲 +1 829-539-5068</a>
+    <span>Clash Services © 2026</span>
+  </footer>
 </div>
 
 <!-- ════════ MODAL PAYPAL (opcional, ver js/paypal.js) ════════ -->
@@ -405,15 +364,18 @@
 
 <!--Start of Tawk.to Script-->
 <script type="text/javascript">
+/* Se carga cuando la página ya terminó de cargar, para no retrasar la primera vista */
 var Tawk_API=Tawk_API||{}, Tawk_LoadStart=new Date();
-(function(){
-var s1=document.createElement("script"),s0=document.getElementsByTagName("script")[0];
-s1.async=true;
-s1.src='https://embed.tawk.to/69e8380412cc6f1c3c722f4b/default';
-s1.charset='UTF-8';
-s1.setAttribute('crossorigin','*');
-s0.parentNode.insertBefore(s1,s0);
-})();
+window.addEventListener('load', function(){
+  setTimeout(function(){
+    var s1=document.createElement("script"),s0=document.getElementsByTagName("script")[0];
+    s1.async=true;
+    s1.src='https://embed.tawk.to/69e8380412cc6f1c3c722f4b/default';
+    s1.charset='UTF-8';
+    s1.setAttribute('crossorigin','*');
+    s0.parentNode.insertBefore(s1,s0);
+  }, 2500);
+});
 </script>
 <!--End of Tawk.to Script-->
 

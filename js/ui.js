@@ -33,24 +33,11 @@ export function navigate(viewId) {
   const view = document.getElementById('view-' + viewId);
   if (!view) return;
   document.querySelectorAll('.view').forEach(v => v.classList.remove('active'));
-  document.querySelectorAll('.nb-item').forEach(i => i.classList.remove('active'));
   view.classList.add('active');
-  const item = document.querySelector(`.nb-item[data-view="${CSS.escape(viewId)}"]`);
-  if (item) item.classList.add('active');
-  window.scrollTo({ top: 0, behavior: reducedMotion() ? 'auto' : 'smooth' });
-  closeMobileNav();
+  window.scrollTo({ top: 0, behavior: 'auto' });
   if (history.replaceState) history.replaceState(null, '', '#' + viewId);
   viewListeners.forEach(fn => { try { fn(viewId); } catch (e) { console.error(e); } });
   observeReveals(view);
-}
-
-export function toggleMobileNav() {
-  document.getElementById('nb-links').classList.toggle('open');
-  document.getElementById('nb-burger').classList.toggle('open');
-}
-export function closeMobileNav() {
-  document.getElementById('nb-links')?.classList.remove('open');
-  document.getElementById('nb-burger')?.classList.remove('open');
 }
 
 /* ── Toasts ── */
@@ -154,7 +141,7 @@ export function observeReveals(root = document) {
       entries.forEach(en => { if (en.isIntersecting) { en.target.classList.add('in'); io.unobserve(en.target); } });
     }, { rootMargin: '0px 0px -40px 0px', threshold: 0.08 });
   }
-  els.forEach((el, i) => { el.style.transitionDelay = `${Math.min(i, 8) * 60}ms`; io.observe(el); });
+  els.forEach((el, i) => { el.style.transitionDelay = `${Math.min(i, 5) * 40}ms`; io.observe(el); });
 }
 
 /* ── Fechas ── */
@@ -176,12 +163,3 @@ export function toMillis(v) {
 export function initials(name) {
   return String(name || '??').trim().substring(0, 2).toUpperCase();
 }
-
-/** Efecto de luz que sigue al cursor en tarjetas (.svc-card). */
-document.addEventListener('pointermove', (e) => {
-  const card = e.target.closest?.('.svc-card');
-  if (!card) return;
-  const r = card.getBoundingClientRect();
-  card.style.setProperty('--mx', `${e.clientX - r.left}px`);
-  card.style.setProperty('--my', `${e.clientY - r.top}px`);
-}, { passive: true });

@@ -9,11 +9,11 @@ import {
   signOut, sendPasswordResetEmail, updateProfile
 } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-auth.js";
 import { doc, getDoc, setDoc, serverTimestamp } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore.js";
-import { navigate, toggleMobileNav, toast, escapeHtml, initials, onViewChange, observeReveals } from './ui.js';
+import { navigate, toast, escapeHtml, initials, onViewChange, observeReveals } from './ui.js';
 import { session, emitSession, displayNameOf } from './session.js';
 import { loadSiteContent, siteState } from './site-content.js';
 import { renderServices, fillServiceSelect } from './services.js';
-import { startPublicReviews, initReviewForm, setReviewFormAccess } from './reviews.js';
+import { startPublicReviews, initReviewForm, setReviewFormAccess, renderPublicReviews } from './reviews.js';
 import { openModal as openPayPal } from './paypal.js';
 
 auth.languageCode = 'es';
@@ -115,7 +115,6 @@ function refreshNavUser() {
   const av = document.getElementById('sb-avatar');
   const photo = (session.profile && session.profile.photoURL) || '';
   av.innerHTML = photo ? `<img src="${escapeHtml(photo)}" alt="">` : escapeHtml(initials(name));
-  document.getElementById('sb-email-short').textContent = session.user ? (session.user.email || '') : '';
   const homeName = document.getElementById('home-user-name');
   if (homeName) homeName.textContent = name;
 }
@@ -149,11 +148,10 @@ onAuthStateChanged(auth, async (user) => {
   setReviewFormAccess(true);
   emitSession();
 
-  // Vista inicial desde el hash (#perfil, #servicios…)
+  // Vista inicial desde el hash (#referencias, #perfil…). Por defecto: Servicios.
   const hashView = location.hash.replace('#', '');
-  if (hashView && document.getElementById('view-' + hashView)) {
-    if (hashView === 'admin' && !session.isAdmin) navigate('home'); else navigate(hashView);
-  }
+  if (hashView && document.getElementById('view-' + hashView) && !(hashView === 'admin' && !session.isAdmin)) navigate(hashView);
+  else navigate('servicios');
 
   // Editor visual: solo administradores, y solo si se pidió (?editor=1 o editor-visual.html)
   const wantsEditor = new URLSearchParams(location.search).get('editor') === '1';
@@ -176,7 +174,7 @@ onViewChange(async (viewId) => {
     profileMod.showProfile();
   }
   if (viewId === 'admin') {
-    if (!session.isAdmin) { navigate('home'); return; }
+    if (!session.isAdmin) { navigate('servicios'); return; }
     adminMod = adminMod || await import('./admin.js');
     adminMod.showAdmin();
   }
@@ -187,11 +185,9 @@ document.addEventListener('click', (e) => {
   const authLink = e.target.closest('[data-auth]');
   if (authLink) { e.preventDefault(); setAuthMode(authLink.dataset.auth); return; }
 
-  const navItem = e.target.closest('.nb-item');
-  if (navItem && !e.target.isContentEditable) { navigate(navItem.dataset.view); return; }
-
   const nav = e.target.closest('[data-nav]');
   if (nav && !e.target.isContentEditable) {
+    e.preventDefault();
     navigate(nav.dataset.nav);
     const sid = nav.dataset.scrollService;
     if (sid && nav.dataset.nav === 'servicios') {
@@ -209,29 +205,45 @@ document.addEventListener('click', (e) => {
 
 document.addEventListener('keydown', (e) => {
   if (e.key === 'Enter' && !document.getElementById('login-overlay').classList.contains('hidden')) handleAuthSubmit();
-  if ((e.key === 'Enter' || e.key === ' ') && e.target.matches('.nb-item, .home-card[data-nav]')) {
+  if ((e.key === 'Enter' || e.key === ' ') && e.target.matches('#brand, #nb-logout')) {
     e.preventDefault(); e.target.click();
   }
 });
 
 document.getElementById('login-submit-btn').addEventListener('click', handleAuthSubmit);
 document.getElementById('login-forgot').addEventListener('click', (e) => { e.preventDefault(); setAuthMode('reset'); });
-document.getElementById('nb-burger').addEventListener('click', toggleMobileNav);
-document.getElementById('nb-logo').addEventListener('click', () => navigate('home'));
+document.getElementById('brand').addEventListener('click', () => navigate('servicios'));
 document.getElementById('sb-avatar').addEventListener('click', () => navigate('perfil'));
 document.getElementById('nb-admin').addEventListener('click', () => navigate('admin'));
 document.getElementById('nb-logout').addEventListener('click', async () => {
   await signOut(auth);
-  navigate('home');
+  navigate('servicios');
   toast('Sesión cerrada. ¡Hasta pronto!', 'info');
 });
 document.getElementById('support-chat-btn')?.addEventListener('click', () => {
   const open = () => window.Tawk_API && typeof window.Tawk_API.maximize === 'function' && window.Tawk_API.maximize();
   if (!open()) setTimeout(open, 1500);
 });
-window.addEventListener('scroll', () => {
-  document.getElementById('navbar').classList.toggle('scrolled', window.scrollY > 8);
-}, { passive: true });
+/* Pestaña activa (Servicios / Reseñas). Las páginas de detalle de un servicio cuentan como "Servicios". */
+const SERVICE_VIEWS = new Set(['servicios', 'capital', 'll', 'muros', 'bases', 'cuentas']);
+onViewChange((viewId) => {
+  const main = SERVICE_VIEWS.has(viewId) ? 'servicios' : (viewId === 'referencias' ? 'referencias' : null);
+  document.querySelectorAll('.main-tab').forEach(t => {
+    const on = t.dataset.main === main;
+    t.classList.toggle('active', on);
+    t.setAttribute('aria-current', on ? 'page' : 'false');
+  });
+});
+
+/* Formulario de reseña plegable */
+document.getElementById('write-toggle').addEventListener('click', (e) => {
+  const panel = document.getElementById('write-panel');
+  const open = panel.hidden;
+  panel.hidden = !open;
+  e.currentTarget.setAttribute('aria-expanded', String(open));
+  e.currentTarget.textContent = open ? '✖ Cerrar formulario' : '✍️ Escribir una reseña';
+  if (open) document.getElementById('ref-name')?.focus({ preventScroll: true });
+});
 
 window.addEventListener('cs:profile-updated', refreshNavUser);
 
@@ -241,4 +253,4 @@ renderServices();
 fillServiceSelect();
 initReviewForm();
 startPublicReviews();
-loadSiteContent().then(() => observeReveals(document));
+loadSiteContent().then(() => { renderPublicReviews(); observeReveals(document); }); // títulos de grupo con los textos de site.json
