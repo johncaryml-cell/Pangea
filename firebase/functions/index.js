@@ -552,7 +552,7 @@ function storagePathFromUrl(url, bucketName) {
     if (u.protocol !== 'https:' || u.hostname !== 'firebasestorage.googleapis.com') return null;
     const m = /^\/v0\/b\/([^/]+)\/o\/([^/]+)$/.exec(u.pathname);
     if (!m) return null;
-    if (bucketName && decodeURIComponent(m[1]) !== bucketName) return null;
+    if (!bucketName || decodeURIComponent(m[1]) !== bucketName) return null; // solo nuestro bucket (nunca sin comprobar)
     const path = decodeURIComponent(m[2]);
     return path.includes('..') ? null : path;
   } catch (_) { return null; }
@@ -581,6 +581,22 @@ const norm = (v) => (v === undefined ? null : v);
  * (expected: uid, status, couponId); si no coincide con el servidor, no se elimina.
  */
 exports.deleteReview = onCall(CALL_OPTS, async (req) => {
+  try {
+    return await deleteReviewImpl(req);
+  } catch (e) {
+    if (e instanceof HttpsError) throw e;
+    // Error inesperado ANTES de confirmar la transacción (la limpieza posterior nunca lanza):
+    // Firestore es atómico, así que no se modificó nada. El detalle técnico va a los logs;
+    // al navegador solo llega un mensaje claro, sin datos internos.
+    logger.error('deleteReview: error inesperado; no se modificó nada', {
+      reviewId: req.data && req.data.reviewId, adminUid: req.auth && req.auth.uid,
+      error: (e && e.stack) || String(e)
+    });
+    throw new HttpsError('internal', 'No se pudo eliminar la reseña por un error del servidor. No se ha modificado nada; el detalle quedó registrado en los logs.');
+  }
+});
+
+async function deleteReviewImpl(req) {
   const caller = await verifyCaller(req, { admin: true, action: 'deleteReview' });
   const reviewId = requireId(req.data && req.data.reviewId, 'reviewId');
   const reason = L.cleanReason(req.data && req.data.reason, L.LIMITS.REASON);
@@ -661,46 +677,66 @@ exports.deleteReview = onCall(CALL_OPTS, async (req) => {
     return { previousStatus, couponId: norm(r.couponId), couponStatus, files };
   });
 
-  // ── Imágenes (tras confirmar la transacción; sin huérfanas) ──
-  const bucket = getStorage().bucket();
-  const paths = new Set([info.files.proof, info.files.publicCopy, info.files.publicCopyFallback].filter(Boolean));
-  if (info.files.legacyOriginalUrl) {
-    const p = storagePathFromUrl(info.files.legacyOriginalUrl, bucket.name);
-    if (p && p.startsWith('reviews_images/')) {
-      // Solo si ninguna otra reseña (privada o pública) usa la misma imagen original
-      const [a, b] = await Promise.all([
-        db.collection('reviews').where('imageUrl', '==', info.files.legacyOriginalUrl).limit(1).get(),
-        db.collection('publicReviews').where('imageUrl', '==', info.files.legacyOriginalUrl).limit(1).get()
-      ]);
-      if (a.empty && b.empty) paths.add(p);
-    }
-  }
-  const deleted = [];
-  const failed = [];
-  for (const p of paths) {
-    const f = bucket.file(p);
-    try {
-      const [exists] = await f.exists();
-      if (!exists) continue;
-      await f.delete();
-      deleted.push(p);
-    } catch (e) {
-      logger.error('deleteReview: no se pudo borrar', p, e);
-      failed.push(p);
-    }
-  }
-  await tombRef.update({ storageCleanup: failed.length ? 'partial' : 'done', filesDeleted: deleted, filesFailed: failed })
-    .catch(e => logger.error('deleteReview: no se pudo anotar la limpieza', e));
+  // ── Imágenes: DESPUÉS de confirmar la transacción. La reseña ya está eliminada y su
+  //    historial registrado; un fallo de Storage no la deshace ni la deja ambigua: queda
+  //    anotado en deletedReviews (storageCleanup 'partial' + filesFailed) y en los logs.
+  const cleanup = await cleanupDeletedReviewFiles(reviewId, info.files);
+  await tombRef.update({ storageCleanup: cleanup.failed.length ? 'partial' : 'done', filesDeleted: cleanup.deleted, filesFailed: cleanup.failed })
+    .catch(e => logger.error('deleteReview: no se pudo anotar la limpieza de imágenes', { reviewId, cleanup, error: (e && e.stack) || String(e) }));
 
   return {
     ok: true, reviewId,
     previousStatus: info.previousStatus,
     couponId: info.couponId,
     couponStatus: info.couponStatus,
-    filesDeleted: deleted.length,
-    filesFailed: failed.length
+    filesDeleted: cleanup.deleted.length,
+    filesFailed: cleanup.failed.length
   };
-});
+}
+
+/** Borra las imágenes de una reseña ya eliminada. Nunca lanza: devuelve lo borrado y lo que falló. */
+async function cleanupDeletedReviewFiles(reviewId, files) {
+  const deleted = [];
+  const failed = [];
+  const paths = new Set([files.proof, files.publicCopy, files.publicCopyFallback].filter(Boolean));
+  let bucket;
+  try {
+    bucket = getStorage().bucket();
+    if (files.legacyOriginalUrl) {
+      const p = storagePathFromUrl(files.legacyOriginalUrl, bucket.name);
+      if (p && p.startsWith('reviews_images/')) {
+        try {
+          // Solo si ninguna otra reseña (privada o pública) usa la misma imagen original
+          const [a, b] = await Promise.all([
+            db.collection('reviews').where('imageUrl', '==', files.legacyOriginalUrl).limit(1).get(),
+            db.collection('publicReviews').where('imageUrl', '==', files.legacyOriginalUrl).limit(1).get()
+          ]);
+          if (a.empty && b.empty) paths.add(p);
+        } catch (e) {
+          // Si no se puede comprobar, se conserva: nunca se borra una imagen que podría usar otra reseña
+          logger.error('deleteReview: no se pudo comprobar la imagen antigua; se conserva', { reviewId, path: p, error: (e && e.stack) || String(e) });
+          failed.push(p);
+        }
+      }
+    }
+  } catch (e) {
+    logger.error('deleteReview: Storage no disponible', { reviewId, error: (e && e.stack) || String(e) });
+    return { deleted, failed: [...paths] };
+  }
+  for (const p of paths) {
+    try {
+      const f = bucket.file(p);
+      const [exists] = await f.exists();
+      if (!exists) continue;                 // imagen inexistente o ya borrada: nada que hacer
+      await f.delete();
+      deleted.push(p);
+    } catch (e) {
+      logger.error('deleteReview: no se pudo borrar la imagen', { reviewId, path: p, error: (e && e.stack) || String(e) });
+      failed.push(p);
+    }
+  }
+  return { deleted, failed };
+}
 
 /* ════════════════════════════════════════════════════
    CUPONES

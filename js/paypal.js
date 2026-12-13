@@ -4,7 +4,7 @@
    que el administrador active "Pago PayPal" desde el editor visual.
    El SDK se descarga únicamente al abrir el modal.
 ════════════════════════════════════════════════════ */
-import { toast } from './ui.js?v=acbb5c3c4f';
+import { toast } from './ui.js?v=ac1884ab67';
 
 const PAYPAL_CLIENT_ID = 'AePArV57KsM4-RHEyqSMDJgjkskAPAuvYicJbaMZKVoWYtO3q1U1-evBJP0DtlOPF1KviyinVCb_lMCS';
 let sdkPromise = null;

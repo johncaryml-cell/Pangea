@@ -3,8 +3,8 @@
    Lee site.json y lo vuelca en la página. Los precios guardados en
    site.json ya NO se muestran: todos los servicios se cotizan.
 ════════════════════════════════════════════════════ */
-import { escapeHtml, safeUrl, waLink, WA_ICON } from './ui.js?v=acbb5c3c4f';
-import { mergeServices, setServices } from './services.js?v=acbb5c3c4f';
+import { escapeHtml, safeUrl, waLink, WA_ICON } from './ui.js?v=ac1884ab67';
+import { mergeServices, setServices } from './services.js?v=ac1884ab67';
 
 export const siteState = { data: null };
 
