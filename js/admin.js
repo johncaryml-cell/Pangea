@@ -4,14 +4,14 @@
    reglas de Firestore (claim admin) y cada cambio lo ejecuta una Cloud
    Function que vuelve a verificar el token y el claim en el servidor.
 ════════════════════════════════════════════════════ */
-import { db, callFn, fnErrorMessage } from './firebase.js';
+import { db, callFn, fnErrorMessage } from './firebase.js?v=acbb5c3c4f';
 import {
   collection, query, where, orderBy, limit, onSnapshot, getDocs, getDoc, doc
 } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore.js";
-import { escapeHtml, fmtDate, toMillis, toast, openDialog, copyText } from './ui.js';
-import { session } from './session.js';
-import { hydrateImages } from './reviews.js';
-import { couponState } from './profile.js';
+import { escapeHtml, fmtDate, toMillis, toast, openDialog, copyText } from './ui.js?v=acbb5c3c4f';
+import { session } from './session.js?v=acbb5c3c4f';
+import { hydrateImages } from './reviews.js?v=acbb5c3c4f';
+import { couponState } from './profile.js?v=acbb5c3c4f';
 
 let built = false;
 let currentTab = 'reviews';
@@ -21,6 +21,8 @@ let unsubPendingCount = null;
 let couponsCache = [];
 let couponFilter = 'all';
 let logsKind = 'admin';
+/** Versión de este archivo (el ?v= que pone tools/version-assets.mjs): permite comprobar que no se usa uno antiguo. */
+const PANEL_VERSION = new URL(import.meta.url).searchParams.get('v') || 'sin versión';
 /** Última versión mostrada de cada reseña: el servidor comprueba que no cambió antes de eliminarla. */
 const shownReviews = new Map();
 const deletingReviews = new Set();
@@ -41,7 +43,8 @@ export function showAdmin() {
       <div class="admin-tabs" role="tablist">
         ${TABS.map(([id, label]) => `<button class="admin-tab" role="tab" data-tab="${id}">${label}${id === 'reviews' ? '<span class="badge-n" id="adm-pending-n" hidden>0</span>' : ''}</button>`).join('')}
       </div>
-      ${TABS.map(([id]) => `<section class="admin-panel" id="adm-${id}"></section>`).join('')}`;
+      ${TABS.map(([id]) => `<section class="admin-panel" id="adm-${id}"></section>`).join('')}
+      <p class="adm-kv" id="adm-version" style="text-align:right;opacity:.55;margin-top:14px">Versión del panel: <span class="mono">${escapeHtml(PANEL_VERSION)}</span></p>`;
     root.addEventListener('click', onClick);
     built = true;
     unsubPendingCount = onSnapshot(

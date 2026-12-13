@@ -10,5 +10,8 @@
 /firebase/*
   X-Robots-Tag: noindex, nofollow
 
+/tools/*
+  X-Robots-Tag: noindex, nofollow
+
 /editor-visual.html
   X-Robots-Tag: noindex, nofollow
