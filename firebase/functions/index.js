@@ -237,6 +237,17 @@ exports.submitReview = onCall({ ...CALL_OPTS, memory: '512MiB', timeoutSeconds: 
   for (const d of sameText.docs) {
     if (d.get('status') !== 'rejected') { flags.duplicateTextOf = d.id; break; }
   }
+  // Reseñas eliminadas por un administrador: su imagen o su texto no pueden volver a
+  // usarse para conseguir un cupón (se marca como duplicado → no cuenta para recompensas).
+  const [delImage, delText] = await Promise.all([
+    db.collection('deletedReviews').where('imageHash', '==', imageHash).limit(5).get(),
+    db.collection('deletedReviews').where('opinionHash', '==', opinionHash).limit(5).get()
+  ]);
+  const usable = (d) => d.get('previousStatus') !== 'rejected';
+  const di = delImage.docs.find(usable);
+  const dt = delText.docs.find(usable);
+  if (di && !flags.duplicateImageOf) flags.duplicateImageOf = di.id;
+  if (dt && !flags.duplicateTextOf) flags.duplicateTextOf = dt.id;
 
   const reviewRef = db.collection('reviews').doc();
   const imagePath = `reviewProofs/${caller.uid}/${reviewRef.id}.${type.ext}`;
@@ -415,6 +426,7 @@ exports.approveReview = onCall({ ...CALL_OPTS, secrets: [COUPON_SECRET] }, async
     result = await db.runTransaction(async (tx) => {
       // ── Lecturas ──
       const snap = await tx.get(reviewRef);
+      if (!snap.exists) throw new HttpsError('not-found', 'La reseña ya no existe (pudo eliminarse mientras tanto).');
       const r = snap.data();
       const v = legacyView(r);
       if (v.status !== 'pending') throw new HttpsError('failed-precondition', 'La reseña ya fue moderada.');
@@ -531,6 +543,163 @@ exports.rejectReview = onCall(CALL_OPTS, async (req) => {
     await getStorage().bucket().file(previous.publicImagePath).delete().catch(() => {});
   }
   return { ok: true, reviewId, previousStatus: previous.status };
+});
+
+/** Ruta de Storage de una URL de descarga de Firebase (solo del bucket indicado). */
+function storagePathFromUrl(url, bucketName) {
+  try {
+    const u = new URL(url);
+    if (u.protocol !== 'https:' || u.hostname !== 'firebasestorage.googleapis.com') return null;
+    const m = /^\/v0\/b\/([^/]+)\/o\/([^/]+)$/.exec(u.pathname);
+    if (!m) return null;
+    if (bucketName && decodeURIComponent(m[1]) !== bucketName) return null;
+    const path = decodeURIComponent(m[2]);
+    return path.includes('..') ? null : path;
+  } catch (_) { return null; }
+}
+const norm = (v) => (v === undefined ? null : v);
+
+/**
+ * deleteReview — admin. Elimina una reseña (cualquier estado, también las antiguas).
+ *
+ * En UNA transacción:
+ *   · borra reviews/{id} y publicReviews/{id} (deja de verse y de contar para recompensas:
+ *     planReward solo lee documentos existentes de "reviews");
+ *   · crea deletedReviews/{id}: registro mínimo (sin el texto ni las imágenes) para que
+ *     coupons.sourceReviewIds siga apuntando a algo, y para que la misma imagen o texto
+ *     no pueda reutilizarse para conseguir otro cupón;
+ *   · registra la acción en adminLogs (admin, reseña, fecha y motivo).
+ * Después borra la prueba privada, la copia pública y, en reseñas antiguas, la imagen
+ * original si ninguna otra reseña la usa.
+ *
+ * Cupones: NUNCA se borran ni se modifican. Si la reseña ya generó un cupón que sigue
+ * ACTIVO, se rechaza (hay que invalidarlo antes: queda como historial). Si el cupón está
+ * invalidado, usado o caducado, se permite y solo se añade un evento a couponEvents.
+ * La eliminación nunca emite cupones.
+ *
+ * Contra errores: la web envía el estado que el administrador estaba viendo
+ * (expected: uid, status, couponId); si no coincide con el servidor, no se elimina.
+ */
+exports.deleteReview = onCall(CALL_OPTS, async (req) => {
+  const caller = await verifyCaller(req, { admin: true, action: 'deleteReview' });
+  const reviewId = requireId(req.data && req.data.reviewId, 'reviewId');
+  const reason = L.cleanReason(req.data && req.data.reason, L.LIMITS.REASON);
+  if (!reason) throw new HttpsError('invalid-argument', 'Indica un motivo (3–300 caracteres).');
+  const expected = req.data && req.data.expected;
+  if (!expected || typeof expected !== 'object' || Array.isArray(expected)) {
+    throw new HttpsError('invalid-argument', 'Falta el estado esperado de la reseña. Recarga el panel.');
+  }
+
+  const reviewRef = db.collection('reviews').doc(reviewId);
+  const publicRef = db.collection('publicReviews').doc(reviewId);
+  const tombRef = db.collection('deletedReviews').doc(reviewId);
+
+  const info = await db.runTransaction(async (tx) => {
+    // ── Lecturas ──
+    const snap = await tx.get(reviewRef);
+    if (!snap.exists) throw new HttpsError('not-found', 'La reseña no existe o ya fue eliminada.');
+    const r = snap.data();
+    for (const k of ['uid', 'status', 'couponId']) {
+      if (norm(expected[k]) !== norm(r[k])) {
+        throw new HttpsError('failed-precondition', 'La reseña ha cambiado desde que la abriste. Recarga el panel y revísala antes de eliminarla.');
+      }
+    }
+    const pub = await tx.get(publicRef);
+    let couponStatus = null;
+    if (r.couponId) {
+      const c = await tx.get(db.collection('coupons').doc(r.couponId));
+      couponStatus = c.exists ? c.get('status') : 'missing';
+      if (c.exists && L.hasActiveCoupon([c.data()], Date.now())) {
+        throw new HttpsError('failed-precondition',
+          `Esta reseña generó el cupón ${r.couponId}, que sigue activo. Invalídalo primero (se conserva como historial) y después elimina la reseña.`);
+      }
+      if (c.exists && couponStatus === 'available') couponStatus = 'expired'; // disponible pero ya vencido
+    }
+
+    const v = legacyView(r);
+    const previousStatus = isLegacyUnreviewed(r) ? 'legacy_unreviewed' : r.status;
+    const files = {
+      proof: typeof r.imagePath === 'string' && r.imagePath.startsWith('reviewProofs/') ? r.imagePath : null,
+      publicCopy: pub.exists && typeof pub.get('imagePath') === 'string' ? pub.get('imagePath') : null,
+      // Copia pública que pudo quedar de una aprobación interrumpida
+      publicCopyFallback: r.imagePath ? `publicReviews/${reviewId}.${extOf(r.imagePath)}` : null,
+      legacyOriginalUrl: v.legacy && v.imageUrl ? v.imageUrl : null
+    };
+
+    // ── Escrituras ──
+    tx.delete(reviewRef);
+    if (pub.exists) tx.delete(publicRef);
+    tx.set(tombRef, {
+      reviewId,
+      uid: norm(r.uid),            // sin correo del cliente: el uid basta para localizarlo (minimización de datos)
+      authorName: v.authorName,
+      serviceId: v.serviceId || null,
+      serviceName: v.serviceName || null,
+      previousStatus,
+      legacy: v.legacy,
+      rewardEligible: r.rewardEligible === true,
+      couponId: norm(r.couponId),
+      couponStatusAtDeletion: couponStatus,
+      imageHash: norm(r.imageHash),
+      opinionHash: norm(r.opinionHash),
+      wasPublic: pub.exists,
+      createdAt: v.createdAt || null,
+      moderatedAt: norm(r.moderatedAt),
+      deletedAt: FieldValue.serverTimestamp(),
+      deletedBy: caller.uid,
+      deletedByEmail: caller.email,
+      reason,
+      storageCleanup: 'pending'
+    });
+    if (r.couponId && couponStatus !== 'missing') {
+      // El cupón NO se modifica: solo se anota en su historial.
+      tx.set(db.collection('couponEvents').doc(), couponEventDoc(r.couponId, 'source_review_deleted', caller, { reviewId, reason }));
+    }
+    tx.set(db.collection('adminLogs').doc(), adminLogDoc(caller, 'review.delete', reviewId, {
+      reason, previousStatus, uid: norm(r.uid), couponId: norm(r.couponId), couponStatus, wasPublic: pub.exists, legacy: v.legacy
+    }));
+    return { previousStatus, couponId: norm(r.couponId), couponStatus, files };
+  });
+
+  // ── Imágenes (tras confirmar la transacción; sin huérfanas) ──
+  const bucket = getStorage().bucket();
+  const paths = new Set([info.files.proof, info.files.publicCopy, info.files.publicCopyFallback].filter(Boolean));
+  if (info.files.legacyOriginalUrl) {
+    const p = storagePathFromUrl(info.files.legacyOriginalUrl, bucket.name);
+    if (p && p.startsWith('reviews_images/')) {
+      // Solo si ninguna otra reseña (privada o pública) usa la misma imagen original
+      const [a, b] = await Promise.all([
+        db.collection('reviews').where('imageUrl', '==', info.files.legacyOriginalUrl).limit(1).get(),
+        db.collection('publicReviews').where('imageUrl', '==', info.files.legacyOriginalUrl).limit(1).get()
+      ]);
+      if (a.empty && b.empty) paths.add(p);
+    }
+  }
+  const deleted = [];
+  const failed = [];
+  for (const p of paths) {
+    const f = bucket.file(p);
+    try {
+      const [exists] = await f.exists();
+      if (!exists) continue;
+      await f.delete();
+      deleted.push(p);
+    } catch (e) {
+      logger.error('deleteReview: no se pudo borrar', p, e);
+      failed.push(p);
+    }
+  }
+  await tombRef.update({ storageCleanup: failed.length ? 'partial' : 'done', filesDeleted: deleted, filesFailed: failed })
+    .catch(e => logger.error('deleteReview: no se pudo anotar la limpieza', e));
+
+  return {
+    ok: true, reviewId,
+    previousStatus: info.previousStatus,
+    couponId: info.couponId,
+    couponStatus: info.couponStatus,
+    filesDeleted: deleted.length,
+    filesFailed: failed.length
+  };
 });
 
 /* ════════════════════════════════════════════════════

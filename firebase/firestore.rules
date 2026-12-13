@@ -46,7 +46,7 @@ service cloud.firestore {
     /* ── Reseñas privadas (todas, con su estado e imagen de prueba) ── */
     match /reviews/{reviewId} {
       allow read: if isAdmin() || (signedIn() && resource.data.uid == request.auth.uid);
-      allow write: if false; // solo Cloud Functions (submitReview / approveReview / rejectReview)
+      allow write: if false; // solo Cloud Functions (submitReview / approveReview / rejectReview / deleteReview)
     }
 
     /* ── Reseñas públicas: solo las aprobadas (las copia approveReview) ── */
@@ -62,6 +62,9 @@ service cloud.firestore {
     }
 
     /* ── Registros: solo lectura para administradores ── */
+    /* ── Reseñas eliminadas (registro mínimo que escribe deleteReview) ── */
+    match /deletedReviews/{reviewId} { allow read: if isAdmin(); allow write: if false; }
+
     match /couponEvents/{id}   { allow read: if isAdmin(); allow write: if false; }
     match /adminLogs/{id}      { allow read: if isAdmin(); allow write: if false; }
     match /securityEvents/{id} { allow read: if isAdmin(); allow write: if false; }

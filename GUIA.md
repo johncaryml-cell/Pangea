@@ -90,7 +90,7 @@ firebase deploy --only firestore:rules,firestore:indexes,storage,functions --pro
 - Los índices tardan unos minutos en construirse. Mientras tanto, el panel puede mostrar «The query requires an index».
 - Las funciones *callable* se despliegan con invocación pública: es lo normal, porque cada función verifica el token por dentro. Si tu organización de Google Cloud bloquea `allUsers`, la llamada fallará con un error de CORS o 403.
 
-**Funciones desplegadas:** `submitReview`, `approveReview`, `rejectReview`, `verifyCoupon`, `redeemCoupon`, `invalidateCoupon`, `getUserInfo`, `setUserDisabled` y `expireCoupons`. Esta última se ejecuta cada día a las 03:10, hora de República Dominicana.
+**Funciones desplegadas:** `submitReview`, `approveReview`, `rejectReview`, `deleteReview`, `verifyCoupon`, `redeemCoupon`, `invalidateCoupon`, `getUserInfo`, `setUserDisabled` y `expireCoupons`. Esta última se ejecuta cada día a las 03:10, hora de República Dominicana.
 
 ## 7. Darte permiso de administrador (de forma segura)
 
@@ -154,6 +154,8 @@ Cloudflare Pages publicará solo en 1–2 minutos. En *Settings → Builds* deja
 
 - **Reseñas:** el usuario sube la imagen a su carpeta privada `reviewUploads/{uid}/` y llama a `submitReview`. La función comprueba el token, los campos, que el archivo sea **realmente** una imagen (por sus bytes), su tamaño, duplicados (hash de imagen y de texto) y límites de 5 reseñas al día y 5 pendientes. Después mueve la imagen a `reviewProofs/{uid}/{reviewId}` y crea la reseña como *pendiente*. El navegador no puede escribir en `reviews`.
 - **Aprobación:** `approveReview` exige `admin: true`, verificado de nuevo con `checkRevoked`. Publica una copia en `publicReviews` y, en la **misma transacción**, comprueba si el usuario tiene **3 reseñas aprobadas, válidas y sin usar en total** (pueden ser del mismo servicio o de varios). Si las tiene y no tiene ya un cupón activo, crea el cupón y marca esas 3 reseñas para que no puedan volver a usarse. Si ya tiene un cupón activo, las nuevas reseñas aprobadas se guardan y el siguiente cupón se emite automáticamente cuando el activo se usa (`redeemCoupon`) o caduca (`expireCoupons`).
+- **Eliminación:** el botón «🗑️ Eliminar reseña» del panel llama a `deleteReview`, que exige `admin: true` (verificado en el servidor) y un motivo. En una transacción borra `reviews/{id}` y `publicReviews/{id}`, deja un registro mínimo en `deletedReviews/{id}` (sin texto ni imágenes; solo lo lee el admin) y anota la acción en `adminLogs`. Después borra la prueba privada, la copia pública y, en reseñas antiguas, la imagen original si ninguna otra reseña la usa. La web envía el estado que el admin estaba viendo: si la reseña cambió entretanto (p. ej. otro admin la aprobó), no se elimina. Una reseña eliminada deja de contar para recompensas, y si su imagen o su texto se vuelven a enviar, se marcan como duplicados (no cuentan para cupones).
+- **Eliminación y cupones:** los cupones **nunca** se borran ni se modifican. Si la reseña generó un cupón que sigue **activo**, la eliminación se rechaza: primero hay que invalidarlo. Si el cupón está invalidado, usado o caducado, se conserva tal cual como historial (sus `sourceReviewIds` apuntan al registro de `deletedReviews`) y solo se añade un evento en `couponEvents`. Eliminar nunca genera cupones.
 - **Cupón:** código `CS-XXXX-XXXX-XXXX` con unos 59 bits aleatorios, guardado como id del documento (único). Lleva 10 % fijo, caducidad exacta a 30 días, firma HMAC, reseñas de origen y estado. Las reglas impiden que **cualquiera**, incluido un administrador desde el navegador, escriba en `coupons`.
 - **Verificar / canjear / invalidar:** se hace en Cloud Functions con transacciones. Dos canjes simultáneos solo consumen el cupón una vez. Un cupón caducado se rechaza aunque la tarea diaria aún no lo haya marcado. Cada cambio queda en `couponEvents` y `adminLogs` con fecha, hora y administrador. Los intentos sospechosos quedan en `securityEvents`.
 - **Perfil:** cada usuario solo lee y escribe su propio `users/{uid}`, y solo los campos `displayName`, `photoURL` y `bio`.
@@ -178,8 +180,8 @@ cd firebase/functions && npm install && npm test
 cd firebase/tests && npm install && npm install --no-save firebase-tools && npx firebase emulators:exec --only firestore,storage --project demo-clash "node --test rules.test.mjs"
 ```
 
-- `firebase/functions/test/*.test.js`: 82 pruebas. Las de flujo usan un **simulador** de Firestore/Storage/Auth (`fake-firebase.js`), no Firebase real.
-- `firebase/tests/rules.test.mjs`: 27 pruebas contra el **emulador oficial** de Firebase (proyecto de prueba `demo-clash`, sin conexión a producción).
+- `firebase/functions/test/*.test.js`: 95 pruebas. Las de flujo usan un **simulador** de Firestore/Storage/Auth (`fake-firebase.js`), no Firebase real.
+- `firebase/tests/rules.test.mjs`: 29 pruebas contra el **emulador oficial** de Firebase (proyecto de prueba `demo-clash`, sin conexión a producción).
 - `firebase/.firebaserc` fija el proyecto por defecto (`pangea-clasharch`). Aun así, indica siempre `--project pangea-clasharch` al desplegar.
 
 ### 11.2 Lista de comprobación manual tras desplegar
@@ -204,3 +206,8 @@ cd firebase/tests && npm install && npm install --no-save firebase-tools && npx 
 | 15 | Admin → Registros | Aparecen tus acciones y los intentos bloqueados |
 | 16 | Editor visual: cambiar el texto de un servicio y guardar | Commit en GitHub; la web se actualiza en 1–2 minutos |
 | 17 | Pago PayPal (si lo activas en una base) | Redirige a `gracias.html` con el nombre del servicio |
+| 18 | Admin → Reseñas → 🗑️ Eliminar reseña → Cancelar | No se elimina nada |
+| 19 | Eliminar una reseña publicada (con motivo) | Desaparece del panel, de la web pública y del perfil del cliente; aviso «Reseña eliminada» |
+| 20 | Eliminar una reseña de un cupón **activo** | Se rechaza: «Invalídalo primero»; nada cambia |
+| 21 | Eliminar las reseñas de un cupón **invalidado** | Se eliminan; el cupón sigue «Invalidado» y en su detalle las reseñas aparecen como 🗑️ eliminadas; no se genera otro cupón |
+| 22 | Admin → Registros | Aparece «🗑️ Reseña eliminada» con administrador, fecha y motivo |

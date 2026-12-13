@@ -559,3 +559,274 @@ test('legacy: una reseña antigua migrada con uid propio sigue sin contar para c
   assert.equal(F.state.docs.get('reviews/OLDX').comment, 'Muy bien');
   assert.equal([...F.state.docs.keys()].filter(k => k.startsWith('coupons/')).length, 0);
 });
+
+/* ══════════════ Eliminar reseñas (deleteReview) ══════════════ */
+const expectedOf = (id) => {
+  const d = F.state.docs.get('reviews/' + id) || {};
+  return { uid: d.uid ?? null, status: d.status ?? null, couponId: d.couponId ?? null };
+};
+const del = (tok, reviewId, extra = {}) => fn.deleteReview(F.req(tok, { reviewId, reason: 'Reseña de prueba', expected: expectedOf(reviewId), ...extra }));
+const docsUnder = (prefix) => Object.fromEntries([...F.state.docs.entries()].filter(([k]) => k.startsWith(prefix)).map(([k, v]) => [k, JSON.stringify(v)]));
+const coupons = () => [...F.state.docs.entries()].filter(([k]) => k.startsWith('coupons/'));
+const resetRate = (uid) => F.state.docs.delete('rateLimits/review_' + uid); // límite de 5 reseñas/día (escenarios largos)
+const logsOf = (action) => [...F.state.docs.entries()].filter(([k, d]) => k.startsWith('adminLogs/') && d.action === action).map(([, d]) => d);
+
+/** Usuario con 3 reseñas aprobadas → cupón generado. */
+async function userWithCoupon(adminTok, uid) {
+  const u = F.addUser(uid);
+  const ids = [];
+  let code = null;
+  for (const s of ['capital', 'murallas', 'items']) {
+    const r = await submit(u, uid, s);
+    ids.push(r.reviewId);
+    code = (await approve(adminTok, r.reviewId)).couponCode || code;
+  }
+  assert.ok(code, 'se generó el cupón');
+  return { tok: u, ids, code };
+}
+
+test('eliminar: un usuario normal (ni un token forjado, ni sin sesión) no puede eliminar reseñas', async () => {
+  const u = F.addUser('u1');
+  const r = await submit(u, 'u1', 'capital');
+  await rejectsWith(del(u, r.reviewId), 'permission-denied');
+  await rejectsWith(fn.deleteReview(F.forgedReq('u1', { reviewId: r.reviewId, reason: 'xxx', expected: expectedOf(r.reviewId) })), 'unauthenticated');
+  await rejectsWith(fn.deleteReview(F.req(null, { reviewId: r.reviewId, reason: 'xxx', expected: {} })), 'unauthenticated');
+  assert.ok(F.state.docs.has('reviews/' + r.reviewId), 'la reseña sigue intacta');
+  assert.ok(F.state.files.has(F.state.docs.get('reviews/' + r.reviewId).imagePath));
+  assert.equal(logsOf('review.delete').length, 0);
+  assert.ok([...F.state.docs.values()].some(d => d.type === 'unauthorized_admin_call' && d.details && d.details.action === 'deleteReview'));
+});
+
+test('eliminar: solo admin:true exacto y vigente — claim "true" (texto) o permisos revocados no sirven', async () => {
+  const u = F.addUser('u1');
+  const r = await submit(u, 'u1', 'capital');
+  const fake = F.addUser('mallory');
+  F.state.users.get('mallory').customClaims = { admin: 'true' };
+  await rejectsWith(del(fake, r.reviewId), 'permission-denied');
+  const ex = F.addUser('exadmin', { admin: true });
+  F.state.users.get('exadmin').revokedAt = Date.now() + 1000;   // se le retiró el permiso y se revocaron sus tokens
+  await rejectsWith(del(ex, r.reviewId), 'unauthenticated');
+  const off = F.addUser('off', { admin: true });
+  F.state.users.get('off').disabled = true;                      // cuenta de admin deshabilitada
+  await rejectsWith(del(off, r.reviewId), 'unauthenticated');
+  assert.ok(F.state.docs.has('reviews/' + r.reviewId));
+  assert.equal(F.state.docs.has('deletedReviews/' + r.reviewId), false);
+  assert.equal(logsOf('review.delete').length, 0);
+});
+
+test('eliminar: un administrador elimina una reseña pendiente (documento, imagen y registro mínimo)', async () => {
+  const u = F.addUser('u1'); const a = F.addUser('boss', { admin: true });
+  const r = await submit(u, 'u1', 'capital');
+  const proof = F.state.docs.get('reviews/' + r.reviewId).imagePath;
+  const res = await del(a, r.reviewId);
+  assert.equal(res.ok, true);
+  assert.equal(res.previousStatus, 'pending');
+  assert.equal(F.state.docs.has('reviews/' + r.reviewId), false);
+  assert.equal(F.state.files.has(proof), false, 'se borra la prueba privada');
+  const tomb = F.state.docs.get('deletedReviews/' + r.reviewId);
+  assert.equal(tomb.uid, 'u1');
+  assert.equal(tomb.previousStatus, 'pending');
+  assert.equal(tomb.storageCleanup, 'done');
+  assert.equal(tomb.opinion, undefined, 'el registro no guarda el texto de la reseña');
+  for (const k of ['userEmail', 'opinion', 'serviceDescription', 'imagePath', 'imageUrl']) {
+    assert.ok(!(k in tomb), `el registro mínimo no guarda ${k}`);
+  }
+  assert.ok(!JSON.stringify(tomb).includes('u1@test.com'), 'no guarda el correo del cliente');
+});
+
+test('eliminar: se elimina la copia pública (documento e imagen) de una reseña aprobada', async () => {
+  const u = F.addUser('u1'); const a = F.addUser('boss', { admin: true });
+  const r = await submit(u, 'u1', 'capital');
+  await approve(a, r.reviewId);
+  const pubImg = F.state.docs.get('publicReviews/' + r.reviewId).imagePath;
+  assert.ok(F.state.files.has(pubImg));
+  await del(a, r.reviewId);
+  assert.equal(F.state.docs.has('publicReviews/' + r.reviewId), false, 'ya no es visible públicamente');
+  assert.equal(F.state.files.has(pubImg), false, 'sin imagen pública huérfana');
+  assert.equal([...F.state.files.keys()].filter(k => k.includes(r.reviewId)).length, 0);
+  assert.equal(F.state.docs.get('deletedReviews/' + r.reviewId).wasPublic, true);
+});
+
+test('eliminar: imágenes — copia huérfana, reseñas antiguas e imágenes de otros', async () => {
+  const u = F.addUser('u1'); const u2 = F.addUser('u2'); const a = F.addUser('boss', { admin: true });
+  // Aprobada SIN publicar imagen, pero con una copia pública huérfana de una aprobación interrumpida
+  const r = await submit(u, 'u1', 'capital');
+  await approve(a, r.reviewId, false);
+  const orphan = `publicReviews/${r.reviewId}.png`;
+  F.putImage(orphan);
+  const other = await submit(u2, 'u2', 'capital');
+  const otherProof = F.state.docs.get('reviews/' + other.reviewId).imagePath;
+  await del(a, r.reviewId);
+  assert.equal(F.state.files.has(orphan), false, 'se borra la copia huérfana');
+  assert.ok(F.state.files.has(otherProof), 'no se toca la imagen de otra reseña');
+
+  // Reseñas antiguas: se borra su imagen original solo si nadie más la usa
+  const url = (p) => `https://firebasestorage.googleapis.com/v0/b/demo/o/${encodeURIComponent(p)}?alt=media`;
+  F.putImage('reviews_images/a.png'); F.putImage('reviews_images/shared.png');
+  F.state.docs.set('reviews/OLD1', { name: 'Eva', service: 'Capital', comment: 'Bien', imageUrl: url('reviews_images/a.png'), ts: 1 });
+  F.state.docs.set('reviews/OLD2', { name: 'Leo', service: 'Capital', comment: 'Bien', imageUrl: url('reviews_images/shared.png'), ts: 2 });
+  F.state.docs.set('reviews/OLD3', { name: 'Ana', service: 'Capital', comment: 'Bien', imageUrl: url('reviews_images/shared.png'), ts: 3 });
+  F.state.docs.set('reviews/OLD4', { name: 'Mal', service: 'Capital', comment: 'x', imageUrl: 'https://firebasestorage.googleapis.com/v0/b/demo/o/reviewProofs%2Fu2%2Fsecreto.png?alt=media', ts: 4 });
+  F.putImage('reviewProofs/u2/secreto.png');
+  await del(a, 'OLD1');
+  await del(a, 'OLD2');
+  await del(a, 'OLD4');
+  assert.equal(F.state.files.has('reviews_images/a.png'), false);
+  assert.ok(F.state.files.has('reviews_images/shared.png'), 'la usa otra reseña: se conserva');
+  assert.ok(F.state.files.has('reviewProofs/u2/secreto.png'), 'una URL antigua no puede borrar archivos fuera de reviews_images/');
+  assert.equal(F.state.docs.get('deletedReviews/OLD1').previousStatus, 'legacy_unreviewed');
+});
+
+test('eliminar: una reseña eliminada deja de contar para recompensas futuras', async () => {
+  const u = F.addUser('u1'); const a = F.addUser('boss', { admin: true });
+  const r1 = await submit(u, 'u1', 'capital'); await approve(a, r1.reviewId);
+  const r2 = await submit(u, 'u1', 'murallas'); await approve(a, r2.reviewId);
+  await del(a, r1.reviewId);
+  const r3 = await submit(u, 'u1', 'items');
+  const res3 = await approve(a, r3.reviewId);
+  assert.equal(res3.couponCode, null, 'solo quedan 2 válidas: no hay cupón');
+  assert.equal(coupons().length, 0);
+  const r4 = await submit(u, 'u1', 'capital');
+  const res4 = await approve(a, r4.reviewId);
+  assert.ok(res4.couponCode);
+  assert.deepEqual(F.state.docs.get('coupons/' + res4.couponCode).sourceReviewIds.sort(), [r2.reviewId, r3.reviewId, r4.reviewId].sort());
+  // Reenviar la MISMA imagen de una reseña eliminada no vuelve a contar
+  resetRate('u1');
+  const r5 = await submit(u, 'u1', 'murallas'); await approve(a, r5.reviewId);
+  const buf = F.state.files.get(F.state.docs.get('reviews/' + r5.reviewId).imagePath).buf;
+  await del(a, r5.reviewId);
+  F.state.files.set('reviewUploads/u1/reenvio0001.png', { buf, meta: { contentType: 'image/png' } });
+  const again = await fn.submitReview(F.req(u, { authorName: 'Cliente', serviceId: 'murallas', serviceDescription: 'Descripción del servicio', opinion: 'Otra opinión distinta y larga', uploadPath: 'reviewUploads/u1/reenvio0001.png' }));
+  assert.equal(F.state.docs.get('reviews/' + again.reviewId).flags.duplicateImageOf, r5.reviewId);
+  assert.equal((await approve(a, again.reviewId)).rewardEligible, false);
+});
+
+test('eliminar: el cupón invalidado asociado se conserva intacto como historial', async () => {
+  const a = F.addUser('boss', { admin: true });
+  const { ids, code } = await userWithCoupon(a, 'prueba');
+  await fn.invalidateCoupon(F.req(a, { code, reason: 'Cupón de prueba' }));
+  const before = JSON.stringify(F.state.docs.get('coupons/' + code));
+  const eventsBefore = docsUnder('couponEvents/');
+  const pubFiles = ids.map(id => F.state.docs.get('publicReviews/' + id).imagePath);
+  const proofFiles = ids.map(id => F.state.docs.get('reviews/' + id).imagePath);
+  for (const f of [...pubFiles, ...proofFiles]) assert.ok(F.state.files.has(f));
+  for (const id of ids) {
+    const res = await del(a, id);
+    assert.equal(res.couponId, code);
+    assert.equal(res.couponStatus, 'invalidated');
+  }
+  assert.equal(JSON.stringify(F.state.docs.get('coupons/' + code)), before, 'el cupón no cambia');
+  assert.deepEqual(F.state.docs.get('coupons/' + code).sourceReviewIds.sort(), [...ids].sort());
+  for (const id of ids) {
+    assert.equal(F.state.docs.has('reviews/' + id), false);
+    assert.equal(F.state.docs.get('deletedReviews/' + id).couponId, code, 'la referencia del cupón sigue resolviéndose');
+  }
+  const evs = [...F.state.docs.values()].filter(d => d.code === code && d.type === 'source_review_deleted');
+  assert.equal(evs.length, 3);
+  for (const [k, v] of Object.entries(eventsBefore)) assert.equal(JSON.stringify(F.state.docs.get(k)), v, 'el historial anterior no cambia');
+  for (const id of ids) assert.equal(F.state.docs.has('publicReviews/' + id), false, 'publicación eliminada');
+  for (const f of [...pubFiles, ...proofFiles]) assert.equal(F.state.files.has(f), false, 'imagen eliminada: ' + f);
+  assert.equal([...F.state.files.keys()].filter(k => k.includes('/prueba/') || k.startsWith('publicReviews/')).length, 0, 'sin imágenes huérfanas');
+  assert.equal(coupons().length, 1, 'ni se borra el cupón ni se crea otro');
+  for (const id of ids) assert.equal(F.state.docs.get('deletedReviews/' + id).storageCleanup, 'done');
+  assert.ok(F.state.users.has('prueba'), 'la cuenta no se elimina');
+});
+
+test('eliminar: si el cupón asociado sigue ACTIVO se rechaza y no cambia nada', async () => {
+  const a = F.addUser('boss', { admin: true });
+  const { ids, code } = await userWithCoupon(a, 'u1');
+  const snapshot = JSON.stringify([...F.state.docs.entries()]);
+  await rejectsWith(del(a, ids[0]), 'failed-precondition');
+  assert.equal(JSON.stringify([...F.state.docs.entries()]), snapshot);
+  assert.equal(F.state.docs.get('coupons/' + code).status, 'available');
+});
+
+test('eliminar: no se modifican recompensas, reseñas ni cupones de otros usuarios', async () => {
+  const a = F.addUser('boss', { admin: true });
+  const real = await userWithCoupon(a, 'real');
+  const realExtra = await submit(real.tok, 'real', 'capital'); await approve(a, realExtra.reviewId); // guardada para la siguiente
+  const test1 = await userWithCoupon(a, 'prueba');
+  await fn.invalidateCoupon(F.req(a, { code: test1.code, reason: 'Cupón de prueba' }));
+  const realDocs = () => JSON.stringify([
+    ...Object.entries(docsUnder('coupons/')).filter(([k]) => k !== 'coupons/' + test1.code),
+    ...Object.entries(docsUnder('reviews/')).filter(([, v]) => JSON.parse(v).uid === 'real'),
+    ...Object.entries(docsUnder('publicReviews/')).filter(([k]) => [...real.ids, realExtra.reviewId].some(id => k.endsWith(id)))
+  ]);
+  const before = realDocs();
+  const realFiles = [...F.state.files.keys()].filter(k => k.includes('/real/') || [...real.ids, realExtra.reviewId].some(id => k.includes(id)));
+  for (const id of test1.ids) await del(a, id);
+  assert.equal(realDocs(), before);
+  for (const f of realFiles) assert.ok(F.state.files.has(f), 'se conserva ' + f);
+});
+
+test('eliminar: reseñas inexistentes, ya eliminadas, id no válido o estado distinto del mostrado', async () => {
+  const u = F.addUser('u1'); const a = F.addUser('boss', { admin: true });
+  await rejectsWith(fn.deleteReview(F.req(a, { reviewId: 'NOEXISTE', reason: 'xxx', expected: {} })), 'not-found');
+  await rejectsWith(fn.deleteReview(F.req(a, { reviewId: '../coupons/x', reason: 'xxx', expected: {} })), 'invalid-argument');
+  const r = await submit(u, 'u1', 'capital');
+  await rejectsWith(fn.deleteReview(F.req(a, { reviewId: r.reviewId, reason: '', expected: expectedOf(r.reviewId) })), 'invalid-argument');
+  await rejectsWith(fn.deleteReview(F.req(a, { reviewId: r.reviewId, reason: 'xxx' })), 'invalid-argument');
+  // El administrador veía la reseña pendiente, pero entretanto se aprobó → no se elimina
+  const stale = expectedOf(r.reviewId);
+  await approve(a, r.reviewId);
+  await rejectsWith(fn.deleteReview(F.req(a, { reviewId: r.reviewId, reason: 'xxx', expected: stale })), 'failed-precondition');
+  assert.ok(F.state.docs.has('reviews/' + r.reviewId));
+  // Doble pulsación / dos administradores a la vez: solo una eliminación
+  const exp = expectedOf(r.reviewId);
+  const res = await Promise.allSettled([
+    fn.deleteReview(F.req(a, { reviewId: r.reviewId, reason: 'uno', expected: exp })),
+    fn.deleteReview(F.req(a, { reviewId: r.reviewId, reason: 'dos', expected: exp }))
+  ]);
+  assert.equal(res.filter(x => x.status === 'fulfilled').length, 1);
+  assert.equal(res.find(x => x.status === 'rejected').reason.code, 'not-found');
+  assert.equal(logsOf('review.delete').length, 1);
+  await rejectsWith(del(a, r.reviewId), 'not-found');
+});
+
+test('eliminar: la operación queda registrada en adminLogs (admin, reseña, fecha y motivo)', async () => {
+  const u = F.addUser('u1'); const a = F.addUser('boss', { admin: true, email: 'jefe@test.com' });
+  const r = await submit(u, 'u1', 'capital');
+  await fn.deleteReview(F.req(a, { reviewId: r.reviewId, reason: 'Contenido inadecuado', expected: expectedOf(r.reviewId) }));
+  const [log] = logsOf('review.delete');
+  assert.equal(log.adminUid, 'boss');
+  assert.equal(log.adminEmail, 'jefe@test.com');
+  assert.equal(log.target, r.reviewId);
+  assert.ok(log.at && log.at.toMillis() > 0);
+  assert.equal(log.details.reason, 'Contenido inadecuado');
+  assert.equal(log.details.previousStatus, 'pending');
+  const tomb = F.state.docs.get('deletedReviews/' + r.reviewId);
+  assert.equal(tomb.deletedBy, 'boss');
+  assert.equal(tomb.reason, 'Contenido inadecuado');
+});
+
+test('eliminar: no se genera ningún cupón nuevo aunque queden reseñas guardadas', async () => {
+  const a = F.addUser('boss', { admin: true });
+  const { tok, ids, code } = await userWithCoupon(a, 'u1');
+  // Con el cupón activo, 3 reseñas más quedan guardadas para la siguiente recompensa
+  resetRate('u1');
+  for (const s of ['capital', 'murallas', 'items']) {
+    const res = await approve(a, (await submit(tok, 'u1', s)).reviewId);
+    assert.equal(res.couponCode, null);
+  }
+  await fn.invalidateCoupon(F.req(a, { code, reason: 'Cupón de prueba' }));
+  const nBefore = coupons().length;
+  for (const id of ids) await del(a, id);
+  assert.equal(coupons().length, nBefore, 'eliminar no emite cupones');
+  assert.equal([...F.state.docs.values()].filter(d => d.type === 'created').length, 1);
+});
+
+test('eliminar mientras otro admin aprueba la misma reseña: sin publicación ni imagen huérfana', async () => {
+  for (let i = 0; i < 4; i++) {
+    F.reset();
+    const u = F.addUser('u1'); const a = F.addUser('boss', { admin: true });
+    const r = await submit(u, 'u1', 'capital');
+    const exp = expectedOf(r.reviewId);
+    const calls = [approve(a, r.reviewId), fn.deleteReview(F.req(a, { reviewId: r.reviewId, reason: 'xxx', expected: exp }))];
+    if (i % 2) calls.reverse();
+    await Promise.allSettled(calls);
+    if (!F.state.docs.has('reviews/' + r.reviewId)) {
+      assert.equal(F.state.docs.has('publicReviews/' + r.reviewId), false);
+      assert.equal([...F.state.files.keys()].filter(k => k.includes(r.reviewId)).length, 0);
+    }
+  }
+});
