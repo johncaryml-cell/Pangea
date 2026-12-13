@@ -1,0 +1,122 @@
+/**
+ * Pruebas de las reglas de Firestore y Storage con el emulador oficial.
+ *   cd firebase/tests && npm install && npm test
+ * (Necesita firebase-tools y Java instalados.)
+ */
+import test, { before, after, beforeEach } from 'node:test';
+import { readFileSync } from 'node:fs';
+import {
+  initializeTestEnvironment, assertSucceeds, assertFails
+} from '@firebase/rules-unit-testing';
+import {
+  doc, getDoc, setDoc, updateDoc, collection, getDocs, query, where, serverTimestamp, addDoc
+} from 'firebase/firestore';
+import { ref, uploadBytes, getBytes } from 'firebase/storage';
+
+let env;
+const PNG = new Uint8Array(2048); PNG.set([0x89, 0x50, 0x4E, 0x47]);
+
+before(async () => {
+  env = await initializeTestEnvironment({
+    projectId: 'demo-clash',
+    firestore: { rules: readFileSync('../firestore.rules', 'utf8'), host: '127.0.0.1', port: 8080 },
+    storage: { rules: readFileSync('../storage.rules', 'utf8'), host: '127.0.0.1', port: 9199 }
+  });
+});
+after(async () => { await env.cleanup(); });
+beforeEach(async () => {
+  await env.clearFirestore();
+  await env.withSecurityRulesDisabled(async (ctx) => {
+    const db = ctx.firestore();
+    await setDoc(doc(db, 'coupons/CS-AAAA-BBBB-CCCC'), { code: 'CS-AAAA-BBBB-CCCC', uid: 'alice', discountPercent: 10, status: 'available' });
+    await setDoc(doc(db, 'reviews/r1'), { uid: 'alice', status: 'pending', opinion: 'x' });
+    await setDoc(doc(db, 'publicReviews/r0'), { authorName: 'Ana', opinion: 'ok' });
+    await setDoc(doc(db, 'users/bob'), { displayName: 'Bob', photoURL: '', bio: '' });
+    await setDoc(doc(db, 'adminLogs/l1'), { action: 'x' });
+  });
+});
+
+const alice = () => env.authenticatedContext('alice').firestore();
+const bob = () => env.authenticatedContext('bob').firestore();
+const admin = () => env.authenticatedContext('boss', { admin: true }).firestore();
+const anon = () => env.unauthenticatedContext().firestore();
+
+/* ── Perfiles ── */
+test('un usuario crea su perfil con campos permitidos', async () => {
+  await assertSucceeds(setDoc(doc(alice(), 'users/alice'), { displayName: 'Alice', photoURL: '', bio: '', createdAt: serverTimestamp(), updatedAt: serverTimestamp() }));
+});
+test('no puede añadirse campos protegidos (admin, role…)', async () => {
+  await assertFails(setDoc(doc(alice(), 'users/alice'), { displayName: 'Alice', admin: true, createdAt: serverTimestamp(), updatedAt: serverTimestamp() }));
+});
+test('no puede leer ni escribir el perfil de otro', async () => {
+  await assertFails(getDoc(doc(alice(), 'users/bob')));
+  await assertFails(updateDoc(doc(alice(), 'users/bob'), { displayName: 'Hackeado', updatedAt: serverTimestamp() }));
+});
+test('el admin puede leer perfiles', async () => {
+  await assertSucceeds(getDoc(doc(admin(), 'users/bob')));
+});
+
+/* ── Reseñas ── */
+test('el usuario no puede crear reseñas directamente (solo vía Cloud Function)', async () => {
+  await assertFails(addDoc(collection(alice(), 'reviews'), { uid: 'alice', status: 'approved' }));
+});
+test('el usuario no puede aprobar su reseña', async () => {
+  await assertFails(updateDoc(doc(alice(), 'reviews/r1'), { status: 'approved' }));
+});
+test('el usuario lee sus reseñas, no las de otros', async () => {
+  await assertSucceeds(getDocs(query(collection(alice(), 'reviews'), where('uid', '==', 'alice'))));
+  await assertFails(getDocs(query(collection(bob(), 'reviews'), where('uid', '==', 'alice'))));
+  await assertFails(getDocs(collection(bob(), 'reviews')));
+});
+test('reseñas públicas: lectura libre, escritura prohibida', async () => {
+  await assertSucceeds(getDocs(collection(anon(), 'publicReviews')));
+  await assertFails(setDoc(doc(alice(), 'publicReviews/fake'), { authorName: 'Falsa', opinion: '10/10' }));
+});
+
+/* ── Cupones ── */
+test('un usuario no puede crear cupones', async () => {
+  await assertFails(setDoc(doc(alice(), 'coupons/CS-ZZZZ-ZZZZ-ZZZZ'), { uid: 'alice', discountPercent: 90, status: 'available' }));
+});
+test('un usuario no puede cambiar su descuento, caducidad ni estado', async () => {
+  await assertFails(updateDoc(doc(alice(), 'coupons/CS-AAAA-BBBB-CCCC'), { discountPercent: 50 }));
+  await assertFails(updateDoc(doc(alice(), 'coupons/CS-AAAA-BBBB-CCCC'), { expiresAt: new Date(2099, 1, 1) }));
+  await assertFails(updateDoc(doc(alice(), 'coupons/CS-AAAA-BBBB-CCCC'), { status: 'available' }));
+});
+test('ni siquiera un admin escribe cupones desde el navegador', async () => {
+  await assertFails(updateDoc(doc(admin(), 'coupons/CS-AAAA-BBBB-CCCC'), { status: 'used' }));
+});
+test('un usuario ve sus cupones pero no los de otro', async () => {
+  await assertSucceeds(getDoc(doc(alice(), 'coupons/CS-AAAA-BBBB-CCCC')));
+  await assertFails(getDoc(doc(bob(), 'coupons/CS-AAAA-BBBB-CCCC')));
+  await assertFails(getDocs(collection(bob(), 'coupons')));
+});
+
+/* ── Registros ── */
+test('solo el admin lee los registros', async () => {
+  await assertFails(getDocs(collection(alice(), 'adminLogs')));
+  await assertSucceeds(getDocs(collection(admin(), 'adminLogs')));
+  await assertFails(addDoc(collection(admin(), 'adminLogs'), { action: 'fake' }));
+});
+
+/* ── Storage ── */
+test('un usuario sube su prueba a su carpeta, no a la de otro', async () => {
+  const s = env.authenticatedContext('alice').storage();
+  await assertSucceeds(uploadBytes(ref(s, 'reviewUploads/alice/abcdef123456.png'), PNG, { contentType: 'image/png' }));
+  await assertFails(uploadBytes(ref(s, 'reviewUploads/bob/abcdef123456.png'), PNG, { contentType: 'image/png' }));
+  await assertFails(uploadBytes(ref(s, 'reviewProofs/alice/r1.png'), PNG, { contentType: 'image/png' }));
+});
+test('no se aceptan archivos que no sean imagen', async () => {
+  const s = env.authenticatedContext('alice').storage();
+  await assertFails(uploadBytes(ref(s, 'reviewUploads/alice/abcdef123456.png'), PNG, { contentType: 'text/html' }));
+});
+test('nadie lee la prueba privada de otro usuario', async () => {
+  await env.withSecurityRulesDisabled(async (ctx) => {
+    await uploadBytes(ref(ctx.storage(), 'reviewProofs/alice/r1.png'), PNG, { contentType: 'image/png' });
+  });
+  await assertFails(getBytes(ref(env.authenticatedContext('bob').storage(), 'reviewProofs/alice/r1.png')));
+  await assertSucceeds(getBytes(ref(env.authenticatedContext('boss', { admin: true }).storage(), 'reviewProofs/alice/r1.png')));
+});
+test('solo el dueño cambia su foto de perfil', async () => {
+  await assertSucceeds(uploadBytes(ref(env.authenticatedContext('alice').storage(), 'profilePhotos/alice/avatar'), PNG, { contentType: 'image/png' }));
+  await assertFails(uploadBytes(ref(env.authenticatedContext('bob').storage(), 'profilePhotos/alice/avatar'), PNG, { contentType: 'image/png' }));
+});

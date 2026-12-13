@@ -1,0 +1,62 @@
+rules_version = '2';
+
+/*
+ * ════════════════════════════════════════════════════════════════
+ *  CLASH SERVICES — Firebase Storage Rules
+ *
+ *  reviewUploads/{uid}/…   Subida temporal de la prueba (solo el dueño, solo crear).
+ *                          submitReview la valida y la mueve a reviewProofs/.
+ *  reviewProofs/{uid}/…    Prueba ligada a una reseña. Dueño y admin leen; nadie escribe.
+ *  publicReviews/…         Imagen publicada al aprobar (lectura pública).
+ *  profilePhotos/{uid}/…   Foto de perfil: solo el dueño la cambia.
+ *  reviews_images/…        Imágenes antiguas (sistema anterior), solo lectura.
+ * ════════════════════════════════════════════════════════════════
+ */
+service firebase.storage {
+  match /b/{bucket}/o {
+
+    function signedIn() { return request.auth != null; }
+    function isAdmin()  { return signedIn() && request.auth.token.admin == true; }
+    function isImageUnder(maxBytes) {
+      return request.resource != null
+        && request.resource.size > 1024
+        && request.resource.size < maxBytes
+        && request.resource.contentType.matches('image/(jpeg|png|webp|gif)');
+    }
+
+    match /reviewUploads/{uid}/{fileName} {
+      allow create: if signedIn() && request.auth.uid == uid
+        && fileName.matches('^[A-Za-z0-9_-]{8,64}[.](jpg|jpeg|png|webp|gif)$')
+        && isImageUnder(5 * 1024 * 1024);
+      allow read: if signedIn() && (request.auth.uid == uid || isAdmin());
+      allow update, delete: if false;
+    }
+
+    match /reviewProofs/{uid}/{fileName} {
+      allow read: if signedIn() && (request.auth.uid == uid || isAdmin());
+      allow write: if false;
+    }
+
+    match /publicReviews/{fileName} {
+      allow read: if true;
+      allow write: if false;
+    }
+
+    match /profilePhotos/{uid}/{fileName} {
+      allow read: if signedIn();
+      allow create, update: if signedIn() && request.auth.uid == uid
+        && fileName == 'avatar'
+        && isImageUnder(2 * 1024 * 1024);
+      allow delete: if signedIn() && request.auth.uid == uid;
+    }
+
+    match /reviews_images/{fileName} {
+      allow read: if true;
+      allow write: if false;
+    }
+
+    match /{allPaths=**} {
+      allow read, write: if false;
+    }
+  }
+}

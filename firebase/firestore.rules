@@ -1,0 +1,75 @@
+rules_version = '2';
+
+/*
+ * ════════════════════════════════════════════════════════════════
+ *  CLASH SERVICES — Firestore Security Rules
+ *
+ *  Principio: el navegador SOLO puede escribir su propio perfil.
+ *  Reseñas, cupones, estados y registros se escriben exclusivamente
+ *  desde Cloud Functions (Admin SDK), que verifican permisos por sí mismas.
+ *  Administrador = custom claim  admin: true  (asignado con Admin SDK).
+ * ════════════════════════════════════════════════════════════════
+ */
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    function signedIn() { return request.auth != null; }
+    function isAdmin()  { return signedIn() && request.auth.token.admin == true; }
+    function isSelf(uid) { return signedIn() && request.auth.uid == uid; }
+
+    function validPhoto(d) {
+      return !('photoURL' in d) || d.photoURL == '' ||
+        (d.photoURL is string && d.photoURL.size() < 700 &&
+         d.photoURL.matches('^https://firebasestorage[.]googleapis[.]com/.*'));
+    }
+    function validProfile(d) {
+      return d.displayName is string && d.displayName.size() >= 2 && d.displayName.size() <= 30 &&
+             validPhoto(d) &&
+             (!('bio' in d) || (d.bio is string && d.bio.size() <= 200));
+    }
+
+    /* ── Perfiles: cada usuario solo lee/edita el suyo ── */
+    match /users/{uid} {
+      allow read: if isSelf(uid) || isAdmin();
+      allow create: if isSelf(uid)
+        && request.resource.data.keys().hasOnly(['displayName', 'photoURL', 'bio', 'createdAt', 'updatedAt'])
+        && validProfile(request.resource.data)
+        && request.resource.data.createdAt == request.time
+        && request.resource.data.updatedAt == request.time;
+      allow update: if isSelf(uid)
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['displayName', 'photoURL', 'bio', 'updatedAt'])
+        && validProfile(request.resource.data)
+        && request.resource.data.updatedAt == request.time;
+      allow delete: if false;
+    }
+
+    /* ── Reseñas privadas (todas, con su estado e imagen de prueba) ── */
+    match /reviews/{reviewId} {
+      allow read: if isAdmin() || (signedIn() && resource.data.uid == request.auth.uid);
+      allow write: if false; // solo Cloud Functions (submitReview / approveReview / rejectReview)
+    }
+
+    /* ── Reseñas públicas: solo las aprobadas (las copia approveReview) ── */
+    match /publicReviews/{reviewId} {
+      allow read: if true;
+      allow write: if false;
+    }
+
+    /* ── Cupones: el dueño los ve, nadie los modifica desde el navegador ── */
+    match /coupons/{code} {
+      allow read: if isAdmin() || (signedIn() && resource.data.uid == request.auth.uid);
+      allow write: if false;
+    }
+
+    /* ── Registros: solo lectura para administradores ── */
+    match /couponEvents/{id}   { allow read: if isAdmin(); allow write: if false; }
+    match /adminLogs/{id}      { allow read: if isAdmin(); allow write: if false; }
+    match /securityEvents/{id} { allow read: if isAdmin(); allow write: if false; }
+    match /rateLimits/{id}     { allow read, write: if false; }
+
+    /* ── Todo lo demás, cerrado ── */
+    match /{document=**} {
+      allow read, write: if false;
+    }
+  }
+}

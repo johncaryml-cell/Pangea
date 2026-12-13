@@ -1,0 +1,136 @@
+[data-edit-path] {
+  outline: 1px dashed transparent;
+  outline-offset: 3px;
+  border-radius: 4px;
+  transition: outline-color .15s, background-color .15s;
+  cursor: text;
+}
+[data-edit-path]:hover {
+  outline-color: #f5c51888;
+  background: #f5c51812;
+}
+[data-edit-path]:focus {
+  outline: 2px solid var(--gold, #f5c518);
+  background: #f5c5181f;
+}
+
+/* Controles de administración: solo visibles con el editor conectado */
+.ve-admin-only { display: none; }
+body.ve-editing .ve-admin-only { display: block; }
+body.ve-editing .ve-admin-only.ve-flex { display: flex; }
+body.ve-editing .ve-admin-only.ve-inline { display: inline-flex; }
+
+/* Botón eliminar tarjeta */
+.ve-del-btn {
+  position: absolute; top: 8px; left: 8px; z-index: 5;
+  width: 30px; height: 30px; border-radius: 50%;
+  background: #e63c1eee; color: #fff; border: none;
+  font-size: .95rem; cursor: pointer; line-height: 1;
+  display: flex; align-items: center; justify-content: center;
+  box-shadow: 0 3px 10px #000000aa;
+  transition: transform .15s;
+}
+.ve-del-btn:hover { transform: scale(1.12); background: #ff4d2b; }
+
+/* Overlay para cambiar imagen */
+.ve-img-wrap { position: relative; cursor: pointer; }
+.ve-img-wrap::after {
+  content: '📷 Cambiar imagen';
+  position: absolute; inset: 0;
+  background: #000000a0;
+  color: #f5c518; font-family:'Bangers',cursive; font-size:.9rem; letter-spacing:1px;
+  display: flex; align-items: center; justify-content: center;
+  opacity: 0; transition: opacity .18s;
+}
+.ve-img-wrap:hover::after { opacity: 1; }
+
+/* Tarjeta "Añadir nueva" */
+.ve-add-card {
+  display: flex; flex-direction: column; align-items: center; justify-content: center;
+  gap: 10px; min-height: 220px;
+  border: 2px dashed #f5c51877; border-radius: 14px;
+  background: #f5c51810; cursor: pointer;
+  color: var(--gold); font-family: 'Bangers', cursive; font-size: 1.05rem; letter-spacing: 1px;
+  transition: background .15s, border-color .15s;
+}
+.ve-add-card:hover { background: #f5c5182a; border-color: #f5c518; }
+.ve-add-card .ve-plus { font-size: 2.4rem; line-height: 1; }
+
+/* Select de estado (cuentas) */
+select[data-edit-path] {
+  font-family: 'Bangers', cursive; font-size: .78rem; letter-spacing: 1.5px;
+  padding: 3px 10px; border-radius: 4px; cursor: pointer;
+  background: #0d0a06; color: var(--text); border: 1px solid var(--stone2);
+}
+
+/* Modal de conexión */
+#ve-token-overlay {
+  position: fixed; inset: 0; z-index: 5000;
+  background: #000000c0; backdrop-filter: blur(4px);
+  display: flex; align-items: center; justify-content: center;
+}
+#ve-token-overlay.ve-hidden { display: none; }
+.ve-box {
+  background: #1a1208f5; border: 2px solid #f5c518; border-radius: 16px;
+  padding: 32px 30px; width: min(440px, 92vw); color: #f2e8d0;
+  font-family: 'Nunito', sans-serif; box-shadow: 0 24px 60px #000000cc;
+}
+.ve-box h2 { font-family:'Bangers',cursive; letter-spacing:1px; color:#f5c518; margin-bottom:6px; font-size:1.4rem; }
+.ve-box p.ve-sub { font-size:.85rem; color:#b8a07a; margin-bottom:18px; line-height:1.5; }
+.ve-box code { background:#0d0a06; padding:1px 6px; border-radius:4px; color:#ffe86a; }
+.ve-box input[type="password"], .ve-box input[type="text"] {
+  display:block; width:100%; background:#0d0a06cc; border:1.5px solid #4a3618;
+  border-radius:8px; color:#f2e8d0; font-size:.95rem; padding:11px 14px; margin-bottom:12px; outline:none;
+}
+.ve-box input:focus { border-color:#f5c518; }
+.ve-box .ve-btn {
+  display:block; width:100%; font-family:'Bangers',cursive; font-size:1.1rem; letter-spacing:1px;
+  background:linear-gradient(135deg,#f5c518,#d49400,#f5c518); color:#1a0e00; border:none;
+  cursor:pointer; padding:12px 0; border-radius:8px; margin-bottom:10px;
+}
+.ve-box .ve-btn:disabled { opacity:.55; cursor:not-allowed; }
+.ve-box .ve-error { font-size:.85rem; color:#e63c1e; min-height:1.2em; margin-bottom:8px; }
+.ve-box .ve-note { font-size:.75rem; color:#b8a07a; line-height:1.5; margin-top:6px; }
+
+#ve-save-btn {
+  position: fixed; right: 24px; bottom: 24px; z-index: 4000;
+  font-family:'Bangers',cursive; font-size:1.15rem; letter-spacing:1px;
+  background:linear-gradient(135deg,#f5c518,#d49400,#f5c518); color:#1a0e00;
+  border:none; border-radius:999px; padding:16px 26px; cursor:pointer;
+  box-shadow:0 8px 30px #f5c51877, 0 4px 14px #000000aa;
+  transition: transform .15s, box-shadow .15s, opacity .15s;
+}
+#ve-save-btn:hover { transform: translateY(-3px); box-shadow:0 12px 36px #f5c518aa; }
+#ve-save-btn:disabled { opacity:.5; cursor:not-allowed; transform:none; }
+#ve-save-btn.ve-hidden { display:none; }
+
+#ve-toast {
+  position: fixed; right: 24px; bottom: 92px; z-index: 4001;
+  max-width: 340px; font-family:'Nunito',sans-serif; font-size:.88rem;
+  background:#161008; border:1.5px solid #4a3618; color:#f2e8d0;
+  padding:12px 16px; border-radius:10px; box-shadow:0 8px 24px #000000aa;
+  opacity:0; transform:translateY(8px); pointer-events:none;
+  transition:opacity .25s, transform .25s;
+}
+#ve-toast.ve-show { opacity:1; transform:translateY(0); }
+#ve-toast.ve-ok { border-color:#3fae5a; }
+#ve-toast.ve-err { border-color:#e63c1e; }
+
+#ve-status-pill {
+  position: fixed; left: 24px; bottom: 24px; z-index: 4000;
+  font-family:'Nunito',sans-serif; font-size:.78rem; color:#b8a07a;
+  background:#161008dd; border:1px solid #4a3618; border-radius:999px;
+  padding:7px 14px; display:flex; align-items:center; gap:8px;
+}
+#ve-status-pill .ve-dot { width:8px; height:8px; border-radius:50%; background:#e63c1e; }
+#ve-status-pill.ve-connected .ve-dot { background:#3fae5a; }
+#ve-status-pill button {
+  background:none; border:none; color:#f5c518; font-size:.75rem; cursor:pointer; text-decoration:underline;
+  font-family:'Nunito',sans-serif;
+}
+
+#ve-status-pill.ve-hidden { display: none; }
+.ve-paypal-row { display:flex; gap:8px; align-items:center; flex-wrap:wrap; margin:8px 0 10px; font-size:.78rem; color:var(--textdim); }
+.ve-paypal-row input[type="number"] { width:90px; background:#0d0a06; color:var(--text); border:1px solid var(--stone2); border-radius:6px; padding:4px 6px; }
+.ve-hint { font-size:.75rem; color:var(--textdim); margin:4px 0 8px; }
+.svc-points[data-edit-path] { white-space: pre-wrap; display:block; }
