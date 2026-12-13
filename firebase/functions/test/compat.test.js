@@ -134,9 +134,40 @@ test('no hay referencias a archivos inexistentes ni archivos vacíos', () => {
     for (const m of read(h).matchAll(/(?:href|src)="([^"#?:]+\.(?:css|js|html))/g)) assert.ok(exists(m[1]), `${h} → ${m[1]}`);
   }
   for (const [f, s] of Object.entries(web)) {
-    for (const m of s.matchAll(/(?:from|import\()\s*'(\.\/[^']+)'/g)) assert.ok(exists('js/' + m[1].slice(2)), `js/${f} → ${m[1]}`);
+    for (const m of s.matchAll(/(?:from|import\()\s*'(\.\/[^'?]+)(?:\?[^']*)?'/g)) assert.ok(exists('js/' + m[1].slice(2)), `js/${f} → ${m[1]}`);
   }
   const fj = JSON.parse(read('firebase/firebase.json'));
   for (const p of [fj.firestore.rules, fj.firestore.indexes, fj.storage.rules]) assert.ok(exists('firebase/' + p));
   assert.equal(fj.functions[0].source, 'functions');
+});
+
+test('JS y CSS versionados: todas las referencias locales usan la versión actual (evita ejecutar código antiguo en caché)', () => {
+  const { execFileSync } = require('node:child_process');
+  // Falla si se cambió algún archivo de js/ o css/ sin ejecutar: node tools/version-assets.mjs
+  execFileSync(process.execPath, [path.join(ROOT, 'tools/version-assets.mjs'), '--check'], { stdio: 'pipe' });
+  const versions = new Set();
+  const html = read('index.html');
+  for (const m of html.matchAll(/(?:src|href)="((?:js|css)\/[^"]+)"/g)) {
+    assert.match(m[1], /\?v=[0-9a-f]{10}$/, 'index.html sin versión: ' + m[1]);
+    versions.add(m[1].split('?v=')[1]);
+  }
+  for (const [f, s] of Object.entries(web)) {
+    for (const m of s.matchAll(/(?:from|import\()\s*'(\.\/[^']+)'/g)) {
+      assert.match(m[1], /\?v=[0-9a-f]{10}$/, `js/${f} importa sin versión: ${m[1]}`);
+      versions.add(m[1].split('?v=')[1]);
+    }
+  }
+  assert.match(web['editor.js'], /css\/editor\.css\?v=[0-9a-f]{10}/);
+  // Una sola versión: si un módulo se importara con dos URLs distintas, se cargaría dos veces.
+  assert.equal(versions.size, 1, 'versiones distintas: ' + [...versions].join(', '));
+});
+
+test('el panel admin muestra el botón Eliminar en cada tarjeta, sin condiciones de estado', () => {
+  const card = web['admin.js'].slice(web['admin.js'].indexOf('function adminReviewCard'), web['admin.js'].indexOf('async function approve('));
+  const line = card.split('\n').find(l => l.includes('data-act="delete-review"'));
+  assert.ok(line, 'la tarjeta genera el botón');
+  assert.ok(!/\$\{\s*r\.(status|couponId|legacy|unreviewed)/.test(line), 'el botón no depende del estado de la reseña');
+  assert.match(web['admin.js'], /case 'delete-review': deleteReview\(id, a\)/);
+  assert.match(web['admin.js'], /callFn\('deleteReview', \{/);
+  assert.match(functionsSrc, /exports\.deleteReview = onCall\(/);
 });

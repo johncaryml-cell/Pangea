@@ -1,0 +1,299 @@
+/**
+ * PRUEBA DE EXTREMO A EXTREMO del panel de administración (navegador real + emuladores).
+ *
+ * Abre la web REAL del repositorio (index.html + js/ + css/) en Chromium, conectada a los
+ * emuladores de Firebase (proyecto de prueba demo-clash: nunca toca producción), con la
+ * caché HTTP del navegador ACTIVA y las mismas cabeceras que sirve el dominio de producción
+ * (JS/CSS con max-age=14400). Comprueba el botón «Eliminar reseña» y la caché de versiones.
+ *
+ * Requisitos: Java 11+, Chromium de Playwright, `npm install` en firebase/functions y en firebase/tests.
+ * Ejecución (desde la carpeta firebase/):
+ *   npx --prefix tests firebase emulators:exec --only auth,firestore,functions,storage \
+ *     --project demo-clash "node --test tests/panel.e2e.mjs"
+ */
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { createRequire } from 'node:module';
+import { mkdtempSync, cpSync, readFileSync, writeFileSync, existsSync, readdirSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join, dirname, extname, basename } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import http from 'node:http';
+import { computeVersion, stamp } from '../../tools/version-assets.mjs';
+
+const HERE = dirname(fileURLToPath(import.meta.url));
+const SITE = join(HERE, '..', '..');
+const require = createRequire(import.meta.url);
+const { chromium } = require('playwright');
+const FB_WEB = dirname(require.resolve('firebase-web/package.json'));          // SDK web 10.12.2 (el mismo que carga la web)
+const adminRequire = createRequire(join(HERE, '..', 'functions', 'index.js'));  // firebase-admin de las Cloud Functions
+
+process.env.FIRESTORE_EMULATOR_HOST ||= '127.0.0.1:8080';
+process.env.FIREBASE_AUTH_EMULATOR_HOST ||= '127.0.0.1:9099';
+process.env.FIREBASE_STORAGE_EMULATOR_HOST ||= '127.0.0.1:9199';
+const { initializeApp } = adminRequire('firebase-admin/app');
+const { getFirestore, Timestamp } = adminRequire('firebase-admin/firestore');
+const { getAuth } = adminRequire('firebase-admin/auth');
+const { getStorage } = adminRequire('firebase-admin/storage');
+initializeApp({ projectId: 'demo-clash', storageBucket: 'demo-clash.appspot.com' });
+const db = getFirestore(), auth = getAuth(), bucket = getStorage().bucket();
+
+const PASS = 'clave-prueba-123';
+const CODE = 'CS-ABCD-EFGH-JKMN';
+const GS = 'https://www.gstatic.com/firebasejs/10.12.2/';
+
+/* ── Servidor estático con cabeceras como las de producción ── */
+function startServer(initialRoot) {
+  const state = { root: initialRoot, adminRequests: [] };
+  const TYPES = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript', '.css': 'text/css', '.json': 'application/json', '.png': 'image/png', '.jpg': 'image/jpeg', '.webp': 'image/webp', '.svg': 'image/svg+xml' };
+  const server = http.createServer((req, rsp) => {
+    const url = new URL(req.url, 'http://x');
+    let p = decodeURIComponent(url.pathname); if (p.endsWith('/')) p += 'index.html';
+    const f = p.startsWith('/__fb/') ? join(FB_WEB, basename(p)) : join(state.root, p);
+    if (!f.startsWith(state.root) && !f.startsWith(FB_WEB) || !existsSync(f)) { rsp.writeHead(404); return rsp.end(); }
+    if (p === '/js/admin.js') state.adminRequests.push(req.url);
+    let body = readFileSync(f);
+    if (extname(f) === '.js') {
+      let s = body.toString('utf8');
+      if (p === '/js/firebase.js') s = toEmulators(s);       // solo en la prueba: el archivo del repositorio no cambia
+      body = s.split(GS).join('/__fb/');                      // SDK servido localmente (mismos archivos que el CDN)
+    }
+    const ext = extname(f);
+    const cc = ext === '.html' ? 'public, max-age=0, must-revalidate' : 'public, max-age=14400, must-revalidate';
+    rsp.writeHead(200, { 'Content-Type': TYPES[ext] || 'application/octet-stream', 'Cache-Control': cc });
+    rsp.end(body);
+  });
+  return new Promise(res => server.listen(0, '127.0.0.1', () => res({ server, state, base: `http://127.0.0.1:${server.address().port}` })));
+}
+function toEmulators(src) {
+  const vMatch = /firebase-app\.js/.test(src);
+  assert.ok(vMatch, 'firebase.js debe importar el SDK');
+  return src
+    .replace('projectId: "pangea-clasharch"', 'projectId: "demo-clash"')
+    .replace('storageBucket: "pangea-clasharch.firebasestorage.app"', 'storageBucket: "demo-clash.appspot.com"') + `
+import { connectAuthEmulator as __cA } from "${GS}firebase-auth.js";
+import { connectFirestoreEmulator as __cF } from "${GS}firebase-firestore.js";
+import { connectStorageEmulator as __cS } from "${GS}firebase-storage.js";
+import { connectFunctionsEmulator as __cFn } from "${GS}firebase-functions.js";
+__cA(auth, "http://127.0.0.1:9099", { disableWarnings: true }); __cF(db, "127.0.0.1", 8080); __cS(storage, "127.0.0.1", 9199); __cFn(functions, "127.0.0.1", 5001);`;
+}
+
+/* ── Datos de prueba (en el emulador) ── */
+const PNG = Buffer.alloc(2048, 7); PNG.set([0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A]);
+const T = (d) => Timestamp.fromMillis(Date.UTC(2026, 11, d, 12));
+async function seed() {
+  const mk = async (uid, admin) => {
+    await auth.createUser({ uid, email: uid + '@test.com', password: PASS, displayName: uid });
+    if (admin) await auth.setCustomUserClaims(uid, { admin: true });
+    await db.doc('users/' + uid).set({ displayName: uid, createdAt: T(1), updatedAt: T(1) });
+  };
+  await mk('boss', true); await mk('prueba'); await mk('cliente');
+  const review = async (id, uid, status, extra = {}) => {
+    const imagePath = `reviewProofs/${uid}/${id}.png`;
+    await bucket.file(imagePath).save(PNG, { contentType: 'image/png' });
+    await db.doc('reviews/' + id).set({ uid, userEmail: uid + '@test.com', authorName: 'Autor ' + id, serviceId: 'capital', serviceName: 'Capital', serviceDescription: 'Mejora de capital', opinion: `Opinión de ${id}`, imagePath, imageHash: 'h-' + id, opinionHash: 'o-' + id, imageContentType: 'image/png', status, flags: {}, flagged: false, rewardEligible: status === 'approved', couponId: null, legacy: false, createdAt: T(2), updatedAt: T(3), ...extra });
+    if (status === 'approved') {
+      await bucket.file(`publicReviews/${id}.png`).save(PNG, { contentType: 'image/png' });
+      await db.doc('publicReviews/' + id).set({ authorName: 'Autor ' + id, avatarUrl: null, serviceId: 'capital', serviceName: 'Capital', serviceDescription: '', opinion: `Opinión de ${id}`, imagePath: `publicReviews/${id}.png`, imageUrl: null, legacy: false, createdAt: T(2), approvedAt: T(3) });
+    }
+  };
+  // Cuenta de prueba: 3 reseñas aprobadas que generaron un cupón YA INVALIDADO
+  for (const id of ['P1', 'P2', 'P3']) await review(id, 'prueba', 'approved', { couponId: CODE, rewardedAt: T(3) });
+  await db.doc('coupons/' + CODE).set({ code: CODE, uid: 'prueba', ownerName: 'prueba', ownerEmail: 'prueba@test.com', discountPercent: 10, validityDays: 30, appliesTo: 'next_purchase', singleUse: true, status: 'invalidated', issuer: 'system:approveReview', signatureVersion: 1, signature: 'x', sourceReviewIds: ['P1', 'P2', 'P3'], sourceServiceIds: ['capital', 'capital', 'capital'], createdAt: T(3), expiresAt: T(33), usedAt: null, usedBy: null, usedByEmail: null, usedNote: null, invalidatedAt: T(4), invalidatedBy: 'boss', invalidatedByEmail: 'boss@test.com', invalidationReason: 'Cupón de prueba' });
+  await db.doc('couponEvents/E1').set({ code: CODE, type: 'created', details: {}, byUid: 'system', byEmail: null, at: T(3) });
+  await db.doc('couponEvents/E2').set({ code: CODE, type: 'invalidated', details: { reason: 'Cupón de prueba' }, byUid: 'boss', byEmail: 'boss@test.com', at: T(4) });
+  // Otro cliente: publicada, pendiente y rechazada; y una reseña antigua sin estado
+  await review('C1', 'cliente', 'approved');
+  await review('C2', 'cliente', 'pending');
+  await review('C3', 'cliente', 'rejected', { rejectionReason: 'Imagen no válida', rewardEligible: false });
+  await db.doc('reviews/OLD1').set({ name: 'Eva', service: 'Capital', comment: 'Reseña antigua', ts: T(1) });
+}
+const snapshotDocs = async (col) => Object.fromEntries((await db.collection(col).get()).docs.map(d => [d.id, JSON.stringify(d.data())]));
+const fileExists = async (p) => (await bucket.file(p).exists())[0];
+
+/* ── Navegador ── */
+let browser, srv;
+async function openAs(uid) {
+  const ctx = await browser.newContext({ viewport: { width: 1280, height: 900 } });
+  const page = await ctx.newPage();
+  page.errors = [];
+  page.on('pageerror', e => page.errors.push(e.message));
+  await page.goto(srv.base + '/');
+  await page.fill('#login-email', uid + '@test.com');
+  await page.fill('#login-pass', PASS);
+  await page.click('#login-submit-btn');
+  await page.waitForFunction(() => document.getElementById('login-overlay').classList.contains('hidden'), null, { timeout: 20000 });
+  return { ctx, page };
+}
+async function openAdminFilter(page, filter) {
+  if (!(await page.isVisible('#admin-root .admin-tabs'))) {
+    await page.waitForSelector('#nb-admin.show', { timeout: 15000 });
+    await page.click('#nb-admin');
+  }
+  await page.waitForSelector(`[data-act="rf"][data-v="${filter}"]`, { timeout: 15000 });
+  await page.click(`[data-act="rf"][data-v="${filter}"]`);
+  await page.waitForFunction(() => !document.querySelector('#adm-review-list .skeleton'), null, { timeout: 15000 });
+  await page.waitForTimeout(400);
+}
+const card = (page, id) => page.locator('.adm-card', { has: page.locator(`[data-act="delete-review"][data-id="${id}"]`) });
+
+test.before(async () => {
+  await seed();
+  srv = await startServer(SITE);
+  browser = await chromium.launch();
+});
+test.after(async () => { await browser?.close(); srv?.server.close(); });
+
+test('el botón «Eliminar reseña» aparece y es visible en las reseñas pendientes, publicadas, rechazadas y antiguas', async () => {
+  const { ctx, page } = await openAs('boss');
+  const expected = { pending: ['C2'], approved: ['C1', 'P1', 'P2', 'P3'], rejected: ['C3'], legacy: ['OLD1'] };
+  for (const [filter, ids] of Object.entries(expected)) {
+    await openAdminFilter(page, filter);
+    const cards = await page.$$eval('#adm-review-list .adm-card', els => els.map(e => {
+      const b = e.querySelectorAll('[data-act="delete-review"]');
+      const r = b[0] && b[0].getBoundingClientRect();
+      return { id: b[0] && b[0].dataset.id, n: b.length, text: b[0] && b[0].textContent.trim(), visible: !!r && r.width > 0 && r.height > 0 && getComputedStyle(b[0]).visibility === 'visible' && !b[0].disabled };
+    }));
+    assert.deepEqual(cards.map(c => c.id).sort(), [...ids].sort(), `tarjetas de «${filter}»`);
+    for (const c of cards) {
+      assert.equal(c.n, 1, `un botón por tarjeta (${c.id})`);
+      assert.equal(c.text, '🗑️ Eliminar reseña');
+      assert.ok(c.visible, `botón visible y activo (${c.id})`);
+    }
+  }
+  assert.deepEqual(page.errors, [], 'sin errores de JavaScript');
+  await ctx.close();
+});
+
+test('el panel carga la versión actual de admin.js (URL versionada) y la muestra', async () => {
+  const { ctx, page } = await openAs('boss');
+  await openAdminFilter(page, 'pending');
+  const v = computeVersion(SITE);
+  assert.equal(await page.textContent('#adm-version .mono'), v);
+  assert.ok(srv.state.adminRequests.every(u => u === '/js/admin.js?v=' + v), srv.state.adminRequests.join(', '));
+  await ctx.close();
+});
+
+test('confirmación con los datos de la reseña, motivo obligatorio y Cancelar no elimina nada', async () => {
+  const { ctx, page } = await openAs('boss');
+  await openAdminFilter(page, 'pending');
+  await card(page, 'C2').locator('[data-act="delete-review"]').click();
+  const dlg = page.locator('#dialog .cs-dialog');
+  await dlg.waitFor();
+  const msg = await dlg.textContent();
+  for (const s of ['Eliminar reseña', 'Autor C2', 'Capital', 'pendiente', 'ID C2', 'no se puede deshacer']) assert.ok(msg.includes(s), `el diálogo muestra «${s}»`);
+  // Motivo vacío → no se envía
+  await dlg.locator('[data-act="ok"]').click();
+  assert.match(await page.textContent('#dlg-error'), /motivo/i);
+  assert.ok(await dlg.isVisible(), 'el diálogo sigue abierto');
+  await dlg.locator('#dlg-input').fill('ab');
+  await dlg.locator('[data-act="ok"]').click();
+  assert.ok(await dlg.isVisible(), 'un motivo de menos de 3 caracteres no se acepta');
+  await dlg.locator('[data-act="cancel"]').click();
+  await page.waitForTimeout(800);
+  assert.ok((await db.doc('reviews/C2').get()).exists, 'Cancelar no elimina');
+  assert.equal((await db.collection('adminLogs').where('action', '==', 'review.delete').get()).size, 0);
+  await ctx.close();
+});
+
+test('un usuario normal no ve el panel y la función le deniega la eliminación', async () => {
+  const { ctx, page } = await openAs('cliente');
+  assert.equal(await page.isVisible('#nb-admin'), false, 'sin botón Admin');
+  const v = computeVersion(SITE);
+  const res = await page.evaluate(async (url) => {
+    const m = await import(url);   // el mismo módulo (misma URL) que usa la web: comparte la sesión
+    try { await m.callFn('deleteReview', { reviewId: 'C2', reason: 'intento', expected: { uid: 'cliente', status: 'pending', couponId: null } }); return 'ok'; }
+    catch (e) { return String(e.code); }
+  }, `${srv.base}/js/firebase.js?v=${v}`);
+  assert.match(res, /permission-denied/);
+  assert.ok((await db.doc('reviews/C2').get()).exists, 'la reseña sigue intacta');
+  await ctx.close();
+});
+
+test('el admin elimina una reseña del cupón invalidado: aviso, la lista se actualiza sola y no cambia nada más', async () => {
+  const couponBefore = JSON.stringify((await db.doc('coupons/' + CODE).get()).data());
+  const eventsBefore = await snapshotDocs('couponEvents');
+  const couponsBefore = await snapshotDocs('coupons');
+  const reviewsBefore = await snapshotDocs('reviews');
+  const publicBefore = await snapshotDocs('publicReviews');
+  const usersBefore = (await auth.listUsers()).users.map(u => u.uid).sort();
+
+  const { ctx, page } = await openAs('boss');
+  await openAdminFilter(page, 'approved');
+  let calls = 0;
+  page.on('request', r => { if (r.url().includes('/deleteReview')) calls++; });
+  const btn = card(page, 'P1').locator('[data-act="delete-review"]');
+  await btn.click();
+  const dlg = page.locator('#dialog .cs-dialog');
+  await dlg.waitFor();
+  assert.ok((await dlg.textContent()).includes(CODE), 'avisa del cupón asociado');
+  await dlg.locator('#dlg-input').fill('Reseña de la cuenta de prueba');
+  await dlg.locator('[data-act="ok"]').click();
+  await btn.click({ force: true, timeout: 2000 }).catch(() => {});   // doble pulsación
+  await page.waitForSelector('.toast.ok', { timeout: 20000 });
+  const toastText = await page.textContent('.toast.ok');
+  assert.match(toastText, /Reseña eliminada/);
+  assert.ok(toastText.includes(CODE), 'el aviso indica que el cupón se conserva');
+  await page.waitForFunction(() => !document.querySelector('[data-act="delete-review"][data-id="P1"]'), null, { timeout: 15000 });
+  assert.equal(calls, 1, 'una sola llamada a deleteReview');
+
+  // La reseña seleccionada desaparece con su publicación e imágenes
+  assert.equal((await db.doc('reviews/P1').get()).exists, false);
+  assert.equal((await db.doc('publicReviews/P1').get()).exists, false);
+  assert.equal(await fileExists('reviewProofs/prueba/P1.png'), false);
+  assert.equal(await fileExists('publicReviews/P1.png'), false);
+  const tomb = (await db.doc('deletedReviews/P1').get()).data();
+  assert.equal(tomb.couponId, CODE);
+  assert.equal(tomb.couponStatusAtDeletion, 'invalidated');
+  assert.equal(tomb.reason, 'Reseña de la cuenta de prueba');
+  // El cupón invalidado y su historial se conservan; no hay cupón nuevo
+  assert.equal(JSON.stringify((await db.doc('coupons/' + CODE).get()).data()), couponBefore);
+  assert.deepEqual(await snapshotDocs('coupons'), couponsBefore, 'ningún cupón creado, borrado ni modificado');
+  const eventsAfter = await snapshotDocs('couponEvents');
+  for (const [k, v] of Object.entries(eventsBefore)) assert.equal(eventsAfter[k], v, 'historial anterior intacto');
+  const newEvents = Object.keys(eventsAfter).filter(k => !(k in eventsBefore)).map(k => JSON.parse(eventsAfter[k]));
+  assert.deepEqual(newEvents.map(e => e.type), ['source_review_deleted']);
+  // Nada ajeno a la reseña seleccionada cambia
+  const reviewsAfter = await snapshotDocs('reviews');
+  for (const [k, v] of Object.entries(reviewsBefore)) if (k !== 'P1') assert.equal(reviewsAfter[k], v, 'reseña ' + k + ' intacta');
+  const publicAfter = await snapshotDocs('publicReviews');
+  for (const [k, v] of Object.entries(publicBefore)) if (k !== 'P1') assert.equal(publicAfter[k], v, 'publicación ' + k + ' intacta');
+  for (const p of ['reviewProofs/prueba/P2.png', 'publicReviews/P2.png', 'reviewProofs/cliente/C1.png', 'publicReviews/C1.png']) assert.ok(await fileExists(p), p);
+  assert.deepEqual((await auth.listUsers()).users.map(u => u.uid).sort(), usersBefore, 'no se elimina ninguna cuenta');
+  const logs = (await db.collection('adminLogs').where('action', '==', 'review.delete').get()).docs.map(d => d.data());
+  assert.equal(logs.length, 1);
+  assert.equal(logs[0].target, 'P1');
+  assert.equal(logs[0].adminUid, 'boss');
+  assert.deepEqual(page.errors, []);
+  await ctx.close();
+});
+
+test('tras publicar una versión nueva, el navegador ejecuta el admin.js nuevo sin esperar a la caché de 4 horas', async () => {
+  // Copia de la web con un cambio en admin.js, versionada con la herramienta (lo que se haría al publicar)
+  const next = mkdtempSync(join(tmpdir(), 'pangea-next-'));
+  try {
+    for (const d of ['js', 'css', 'img']) if (existsSync(join(SITE, d))) cpSync(join(SITE, d), join(next, d), { recursive: true });
+    for (const f of ['index.html', 'site.json']) if (existsSync(join(SITE, f))) cpSync(join(SITE, f), join(next, f));
+    writeFileSync(join(next, 'js/admin.js'), readFileSync(join(next, 'js/admin.js'), 'utf8') + '\n// versión siguiente de prueba\n');
+    const v2 = computeVersion(next);
+    for (const f of ['index.html', ...readdirSync(join(next, 'js')).map(f => 'js/' + f)]) {
+      writeFileSync(join(next, f), stamp(f, readFileSync(join(next, f), 'utf8'), v2));
+    }
+    const v1 = computeVersion(SITE);
+    assert.notEqual(v1, v2);
+
+    const { ctx, page } = await openAs('boss');
+    await openAdminFilter(page, 'pending');
+    assert.equal(await page.textContent('#adm-version .mono'), v1);
+    srv.state.root = next;                                      // «Cloudflare publica» la versión nueva
+    await page.reload();                                        // recarga normal (sin forzar)
+    await page.waitForFunction(() => document.getElementById('login-overlay').classList.contains('hidden'), null, { timeout: 20000 });
+    await openAdminFilter(page, 'pending');
+    assert.equal(await page.textContent('#adm-version .mono'), v2, 'se ejecuta el admin.js nuevo');
+    assert.equal(await card(page, 'C2').locator('[data-act="delete-review"]').count(), 1);
+    await ctx.close();
+  } finally {
+    srv.state.root = SITE;
+    rmSync(next, { recursive: true, force: true });
+  }
+});

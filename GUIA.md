@@ -142,6 +142,18 @@ git push origin main
 
 Cloudflare Pages publicará solo en 1–2 minutos. En *Settings → Builds* deja **sin comando de build** y el **directorio de salida en la raíz**, igual que ahora.
 
+### Versión de JS y CSS (obligatorio al cambiar `js/` o `css/`)
+
+El dominio `pangeaclasharch.site` sirve los `.js` y `.css` con **caché de navegador de 4 horas** (`Cache-Control: max-age=14400`, ajuste *Browser Cache TTL* de la zona en Cloudflare; `pages.dev` usa `max-age=0`). Si las URL no cambian, el navegador sigue ejecutando el código anterior hasta 4 horas, **incluso con Ctrl+Shift+R** en los módulos que se cargan bajo demanda (`admin.js`, `profile.js`, `editor.js`). Por eso el botón «Eliminar reseña» no aparecía tras publicar el commit `3f66574`.
+
+Todas las referencias llevan `?v=<huella del contenido>`. Después de cambiar cualquier archivo de `js/` o `css/`, y antes del commit:
+
+```bash
+node tools/version-assets.mjs          # actualiza las versiones en index.html y en los import
+```
+
+`npm test` (en `firebase/functions`) falla si te olvidas. Para comprobar qué versión ejecuta tu navegador, mira «Versión del panel» al pie del panel de administración.
+
 ### Editor visual
 
 - Entra en `https://tu-dominio/editor-visual.html` con tu cuenta de administrador.
@@ -178,10 +190,15 @@ cd firebase/functions && npm install && npm test
 
 # Reglas de Firestore y Storage con el emulador oficial (necesita Java 11+)
 cd firebase/tests && npm install && npm install --no-save firebase-tools && npx firebase emulators:exec --only firestore,storage --project demo-clash "node --test rules.test.mjs"
+
+# Panel de administración en un navegador real (Chromium) con todos los emuladores (necesita Java 11+ y Playwright)
+cd firebase/functions && npm install && cd ../tests && npm install && npm install --no-save firebase-tools playwright && npx playwright install chromium
+cd .. && npx --prefix tests firebase emulators:exec --only auth,firestore,functions,storage --project demo-clash "node --test tests/panel.e2e.mjs"
 ```
 
-- `firebase/functions/test/*.test.js`: 95 pruebas. Las de flujo usan un **simulador** de Firestore/Storage/Auth (`fake-firebase.js`), no Firebase real.
+- `firebase/functions/test/*.test.js`: 97 pruebas. Las de flujo usan un **simulador** de Firestore/Storage/Auth (`fake-firebase.js`), no Firebase real.
 - `firebase/tests/rules.test.mjs`: 29 pruebas contra el **emulador oficial** de Firebase (proyecto de prueba `demo-clash`, sin conexión a producción).
+- `firebase/tests/panel.e2e.mjs`: 6 pruebas que abren la web real en Chromium contra los emuladores (Auth, Firestore, Functions y Storage, proyecto `demo-clash`), con la caché del navegador activa y las mismas cabeceras que producción: botón «Eliminar reseña» en cada estado, confirmación y motivo obligatorio, usuario normal sin permiso, eliminación con cupón invalidado y versión nueva tras publicar. La sección `emulators` de `firebase/firebase.json` solo sirve para estas pruebas; `firebase deploy` la ignora.
 - `firebase/.firebaserc` fija el proyecto por defecto (`pangea-clasharch`). Aun así, indica siempre `--project pangea-clasharch` al desplegar.
 
 ### 11.2 Lista de comprobación manual tras desplegar

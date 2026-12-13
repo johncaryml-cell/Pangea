@@ -3,16 +3,16 @@
    progreso de recompensa, «Cupones disponibles» e historial.
    Solo se leen los documentos propios (lo garantizan las reglas).
 ════════════════════════════════════════════════════ */
-import { db, storage } from './firebase.js';
+import { db, storage } from './firebase.js?v=acbb5c3c4f';
 import {
   collection, query, where, orderBy, onSnapshot, doc, updateDoc, serverTimestamp
 } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore.js";
 import { ref, uploadBytes, getDownloadURL } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-storage.js";
 import { updateProfile } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-auth.js";
-import { escapeHtml, fmtDate, toMillis, initials, toast, copyText, waLink, WA_ICON, navigate } from './ui.js';
-import { session, onSessionChange, displayNameOf } from './session.js';
-import { serviceName } from './services.js';
-import { hydrateImages } from './reviews.js';
+import { escapeHtml, fmtDate, toMillis, initials, toast, copyText, waLink, WA_ICON, navigate } from './ui.js?v=acbb5c3c4f';
+import { session, onSessionChange, displayNameOf } from './session.js?v=acbb5c3c4f';
+import { serviceName } from './services.js?v=acbb5c3c4f';
+import { hydrateImages } from './reviews.js?v=acbb5c3c4f';
 
 let unsubs = [];
 let myReviews = [];
