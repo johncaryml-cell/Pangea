@@ -16,7 +16,7 @@ service firebase.storage {
   match /b/{bucket}/o {
 
     function signedIn() { return request.auth != null; }
-    function isAdmin()  { return signedIn() && request.auth.token.admin == true; }
+    function isAdmin()  { return signedIn() && request.auth.token.get('admin', false) == true; }
     function isImageUnder(maxBytes) {
       return request.resource != null
         && request.resource.size > 1024
@@ -25,7 +25,10 @@ service firebase.storage {
     }
 
     match /reviewUploads/{uid}/{fileName} {
+      // resource == null: solo se crea, nunca se sobrescribe una subida existente
+      // (evita sustituir la imagen mientras submitReview la valida).
       allow create: if signedIn() && request.auth.uid == uid
+        && resource == null
         && fileName.matches('^[A-Za-z0-9_-]{8,64}[.](jpg|jpeg|png|webp|gif)$')
         && isImageUnder(5 * 1024 * 1024);
       allow read: if signedIn() && (request.auth.uid == uid || isAdmin());

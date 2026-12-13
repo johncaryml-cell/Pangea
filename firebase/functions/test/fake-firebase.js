@@ -108,6 +108,7 @@ function file(path) {
     async exists() { return [state.files.has(path)]; },
     async getMetadata() { const f = state.files.get(path); return [{ size: String(f.buf.length), contentType: f.meta.contentType }]; },
     async download() { return [state.files.get(path).buf]; },
+    async save(buf, opts = {}) { state.files.set(path, { buf: Buffer.from(buf), meta: { contentType: opts.contentType, ...((opts.metadata && opts.metadata.metadata) ? { metadata: opts.metadata.metadata } : {}) } }); },
     async copy(dest) { state.files.set(dest.name, { ...state.files.get(path) }); },
     async setMetadata(m) { const f = state.files.get(path); if (f) f.meta = { ...f.meta, ...m }; },
     async delete() { state.files.delete(path); }

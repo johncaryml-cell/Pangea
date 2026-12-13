@@ -207,6 +207,11 @@ exports.submitReview = onCall({ ...CALL_OPTS, memory: '512MiB', timeoutSeconds: 
     throw new HttpsError('invalid-argument', 'La imagen debe pesar entre 1 KB y 5 MB.');
   }
   const [buf] = await upload.download();
+  // El tamaño se comprueba también sobre los bytes descargados (los que se van a guardar)
+  if (buf.length < L.LIMITS.MIN_IMAGE_BYTES || buf.length > L.LIMITS.MAX_IMAGE_BYTES) {
+    await upload.delete().catch(() => {});
+    throw new HttpsError('invalid-argument', 'La imagen debe pesar entre 1 KB y 5 MB.');
+  }
   const type = L.detectImageType(buf);
   if (!type) {
     await upload.delete().catch(() => {});
@@ -235,9 +240,14 @@ exports.submitReview = onCall({ ...CALL_OPTS, memory: '512MiB', timeoutSeconds: 
 
   const reviewRef = db.collection('reviews').doc();
   const imagePath = `reviewProofs/${caller.uid}/${reviewRef.id}.${type.ext}`;
-  // Se mueve la imagen a una ruta ligada a ESTA reseña: no puede reutilizarse.
-  await upload.copy(bucket.file(imagePath));
-  await bucket.file(imagePath).setMetadata({ contentType: type.mime, metadata: { reviewId: reviewRef.id, uid: caller.uid } });
+  // Se guarda en una ruta ligada a ESTA reseña (no puede reutilizarse) EXACTAMENTE el
+  // contenido que se acaba de validar y cuyo hash se registra. No se usa copy(): si el
+  // archivo subido se sustituyera entre la validación y la copia, se guardaría otro contenido.
+  await bucket.file(imagePath).save(buf, {
+    resumable: false,
+    contentType: type.mime,
+    metadata: { contentType: type.mime, metadata: { reviewId: reviewRef.id, uid: caller.uid } }
+  });
   await upload.delete().catch(() => {});
 
   await reviewRef.set({
@@ -468,11 +478,12 @@ exports.approveReview = onCall({ ...CALL_OPTS, secrets: [COUPON_SECRET] }, async
   } catch (e) {
     // Si la aprobación no se completó, se retira la copia pública de la imagen para no exponer
     // la prueba privada. Si otro administrador la aprobó a la vez, la copia se conserva (es la suya).
+    // La copia solo se conserva si la publicación vigente (publicReviews/{id}) la usa; si otro
+    // admin aprobó a la vez SIN publicar la imagen, o la rechazó, se elimina para no dejarla huérfana.
     if (publicImagePath) {
-      const now = await reviewRef.get().catch(() => null);
-      if (!now || !now.exists || now.get('status') !== 'approved') {
-        await bucket.file(publicImagePath).delete().catch(() => {});
-      }
+      const pub = await db.collection('publicReviews').doc(reviewId).get().catch(() => null);
+      const inUse = !!(pub && pub.exists && pub.get('imagePath') === publicImagePath);
+      if (!inUse) await bucket.file(publicImagePath).delete().catch(() => {});
     }
     throw e;
   }

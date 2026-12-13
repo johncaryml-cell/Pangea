@@ -18,6 +18,7 @@ let unsubs = [];
 let myReviews = [];
 let myCoupons = [];
 let boundUid = null;
+let couponsLoaded = false; // la primera lectura carga los existentes; los que lleguen después son nuevos
 
 const REVIEW_STATUS = {
   pending:  ['st-pending', '⏳ Pendiente'],
@@ -38,7 +39,7 @@ const COUPON_BADGE = {
   invalidated: ['st-bad', 'Invalidado']
 };
 
-function stopSubs() { unsubs.forEach(u => u()); unsubs = []; boundUid = null; myReviews = []; myCoupons = []; }
+function stopSubs() { unsubs.forEach(u => u()); unsubs = []; boundUid = null; myReviews = []; myCoupons = []; couponsLoaded = false; }
 onSessionChange(s => { if (!s.user || s.user.uid !== boundUid) stopSubs(); });
 
 function subscribe() {
@@ -56,7 +57,9 @@ function subscribe() {
     snap => {
       const before = new Set(myCoupons.map(c => c.id));
       myCoupons = snap.docs.map(d => ({ id: d.id, ...d.data() }));
-      if (before.size && myCoupons.some(c => !before.has(c.id))) toast('🎉 ¡Has conseguido un nuevo cupón del 10%!', 'ok', 8000);
+      // Antes se exigía before.size > 0, así que el PRIMER cupón del usuario nunca mostraba el aviso.
+      if (couponsLoaded && !snap.metadata.hasPendingWrites && myCoupons.some(c => !before.has(c.id))) toast('🎉 ¡Has conseguido un nuevo cupón del 10%!', 'ok', 8000);
+      couponsLoaded = true;
       renderDynamic();
     },
     err => { console.error(err); renderError('cupones'); }

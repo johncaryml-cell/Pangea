@@ -168,7 +168,19 @@ Cloudflare Pages publicará solo en 1–2 minutos. En *Settings → Builds* deja
 
 ### 11.1 Automáticas
 
-Las pruebas automáticas (62 del backend y las de interfaz) se ejecutaron durante el desarrollo y no forman parte de los archivos de despliegue, para mantener la carpeta `firebase/` mínima.
+Las pruebas están en el repositorio, pero **no se despliegan**: `firebase.json` excluye la carpeta `test/` de las Cloud Functions, y `firebase/tests/` no forma parte de ningún despliegue.
+
+```bash
+# Backend (lógica, flujos de las funciones con un simulador en memoria y compatibilidad web ↔ backend)
+cd firebase/functions && npm install && npm test
+
+# Reglas de Firestore y Storage con el emulador oficial (necesita Java 11+)
+cd firebase/tests && npm install && npm install --no-save firebase-tools && npx firebase emulators:exec --only firestore,storage --project demo-clash "node --test rules.test.mjs"
+```
+
+- `firebase/functions/test/*.test.js`: 82 pruebas. Las de flujo usan un **simulador** de Firestore/Storage/Auth (`fake-firebase.js`), no Firebase real.
+- `firebase/tests/rules.test.mjs`: 27 pruebas contra el **emulador oficial** de Firebase (proyecto de prueba `demo-clash`, sin conexión a producción).
+- `firebase/.firebaserc` fija el proyecto por defecto (`pangea-clasharch`). Aun así, indica siempre `--project pangea-clasharch` al desplegar.
 
 ### 11.2 Lista de comprobación manual tras desplegar
 

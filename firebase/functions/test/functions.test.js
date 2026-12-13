@@ -501,3 +501,61 @@ test('las 3 reseñas de un cupón deben ser del mismo usuario: reseñas de otros
   assert.equal(r.couponCode, null);
   assert.equal([...F.state.docs.keys()].filter(k => k.startsWith('coupons/')).length, 0);
 });
+
+/* ── Auditoría final: correcciones añadidas ── */
+
+test('la prueba guardada es EXACTAMENTE la imagen validada (mismo hash; sin copia posterior)', async () => {
+  const u = F.addUser('u1');
+  const r = await submit(u, 'u1', 'capital');
+  const doc = F.state.docs.get('reviews/' + r.reviewId);
+  const stored = F.state.files.get(doc.imagePath);
+  assert.equal(require('../src/logic').sha256(stored.buf), doc.imageHash);
+  assert.equal(stored.meta.contentType, 'image/png');
+});
+
+test('aprobación simultánea con y sin imagen: nunca queda una copia pública huérfana', async () => {
+  for (let i = 0; i < 6; i++) {
+    F.reset();
+    const u = F.addUser('u1'); const a = F.addUser('boss', { admin: true }); const a2 = F.addUser('boss2', { admin: true });
+    const r = await submit(u, 'u1', 'capital');
+    const calls = [approve(a, r.reviewId, true), approve(a2, r.reviewId, false)];
+    if (i % 2) calls.reverse();
+    const res = await Promise.allSettled(calls);
+    assert.equal(res.filter(x => x.status === 'fulfilled').length, 1);
+    const pub = F.state.docs.get('publicReviews/' + r.reviewId);
+    const copy = `publicReviews/${r.reviewId}.png`;
+    assert.equal(F.state.files.has(copy), pub.imagePath === copy, 'la copia existe solo si la publicación la usa');
+  }
+});
+
+test('legacy: el script de migración solo AÑADE campos; no sobrescribe ni aprueba', () => {
+  const { legacyAdditions, isLegacyUnreviewed } = require('../../scripts/migrate-legacy-reviews');
+  const NOW = 'SERVER_TS';
+  const original = { name: 'Ana', service: 'Capital', comment: 'Todo bien', imageUrl: 'https://firebasestorage.googleapis.com/x', ts: 123, uid: 'u-antiguo', createdAt: 99 };
+  const frozen = JSON.stringify(original);
+  const { additions, kept } = legacyAdditions(original, NOW);
+  assert.equal(JSON.stringify(original), frozen, 'el objeto original no se modifica');
+  for (const k of Object.keys(original)) assert.ok(!(k in additions), `no se sobrescribe el campo original ${k}`);
+  assert.deepEqual(kept.sort(), ['createdAt', 'imageUrl', 'uid'].sort());
+  assert.equal(additions.status, 'pending');
+  assert.equal(additions.legacy, true);
+  assert.equal(additions.rewardEligible, false);
+  assert.equal(additions.opinion, 'Todo bien');
+  assert.ok(isLegacyUnreviewed({ name: 'x' }));
+  assert.ok(isLegacyUnreviewed({ status: null }));
+  assert.ok(!isLegacyUnreviewed({ status: 'approved' }));
+});
+
+test('legacy: una reseña antigua migrada con uid propio sigue sin contar para cupones', async () => {
+  const { legacyAdditions } = require('../../scripts/migrate-legacy-reviews');
+  const u = F.addUser('u1'); const a = F.addUser('boss', { admin: true });
+  for (const s of ['capital', 'murallas']) await approve(a, (await submit(u, 'u1', s)).reviewId);
+  const orig = { name: 'Leo', service: 'Capital', comment: 'Muy bien', uid: 'u1', ts: F.Timestamp.fromMillis(Date.UTC(2026, 0, 1)) };
+  F.state.docs.set('reviews/OLDX', { ...orig, ...legacyAdditions(orig, F.Timestamp.fromMillis(Date.now())).additions });
+  const res = await approve(a, 'OLDX');
+  assert.equal(res.couponCode, null);
+  assert.equal(F.state.docs.get('reviews/OLDX').rewardEligible, false);
+  assert.equal(F.state.docs.get('reviews/OLDX').uid, 'u1');
+  assert.equal(F.state.docs.get('reviews/OLDX').comment, 'Muy bien');
+  assert.equal([...F.state.docs.keys()].filter(k => k.startsWith('coupons/')).length, 0);
+});
