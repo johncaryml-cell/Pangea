@@ -120,3 +120,43 @@ test('solo el dueño cambia su foto de perfil', async () => {
   await assertSucceeds(uploadBytes(ref(env.authenticatedContext('alice').storage(), 'profilePhotos/alice/avatar'), PNG, { contentType: 'image/png' }));
   await assertFails(uploadBytes(ref(env.authenticatedContext('bob').storage(), 'profilePhotos/alice/avatar'), PNG, { contentType: 'image/png' }));
 });
+
+/* ── Auditoría: nombres y tamaños de imagen que genera la web ── */
+const bytes = (n) => { const b = new Uint8Array(n); b.set([0x89, 0x50, 0x4E, 0x47]); return b; };
+test('Storage acepta el nombre que genera la web (32 hex + extensión)', async () => {
+  const s = env.authenticatedContext('alice').storage();
+  for (const ext of ['jpg', 'png', 'webp', 'gif']) {
+    await assertSucceeds(uploadBytes(ref(s, `reviewUploads/alice/0123456789abcdef0123456789abcdef.${ext}`), bytes(2048), { contentType: 'image/png' }));
+  }
+});
+test('Storage rechaza nombres no permitidos', async () => {
+  const s = env.authenticatedContext('alice').storage();
+  for (const name of ['corto.png', 'abcdefgh.svg', 'abcdefgh.png.html', 'abcdefgh.PNG']) {
+    await assertFails(uploadBytes(ref(s, `reviewUploads/alice/${name}`), bytes(2048), { contentType: 'image/png' }));
+  }
+});
+test('Storage aplica los mismos límites de tamaño que la web (1 KB < tamaño < 5 MB)', async () => {
+  const s = env.authenticatedContext('alice').storage();
+  await assertFails(uploadBytes(ref(s, 'reviewUploads/alice/aaaaaaaaaaaa1.png'), bytes(1024), { contentType: 'image/png' }));
+  await assertSucceeds(uploadBytes(ref(s, 'reviewUploads/alice/aaaaaaaaaaaa2.png'), bytes(1025), { contentType: 'image/png' }));
+  await assertFails(uploadBytes(ref(s, 'reviewUploads/alice/aaaaaaaaaaaa3.png'), bytes(5 * 1024 * 1024), { contentType: 'image/png' }));
+});
+test('una subida no puede sobrescribirse (solo crear)', async () => {
+  const s = env.authenticatedContext('alice').storage();
+  await assertSucceeds(uploadBytes(ref(s, 'reviewUploads/alice/aaaaaaaaaaaa4.png'), bytes(2048), { contentType: 'image/png' }));
+  await assertFails(uploadBytes(ref(s, 'reviewUploads/alice/aaaaaaaaaaaa4.png'), bytes(3000), { contentType: 'image/png' }));
+});
+test('las imágenes de reseñas antiguas siguen legibles y nadie puede borrarlas', async () => {
+  await env.withSecurityRulesDisabled(async (ctx) => {
+    await uploadBytes(ref(ctx.storage(), 'reviews_images/123_old.jpg'), bytes(2048), { contentType: 'image/jpeg' });
+  });
+  await assertSucceeds(getBytes(ref(env.unauthenticatedContext().storage(), 'reviews_images/123_old.jpg')));
+  await assertFails(uploadBytes(ref(env.authenticatedContext('alice').storage(), 'reviews_images/123_old.jpg'), bytes(2048), { contentType: 'image/jpeg' }));
+});
+test('el admin puede listar reseñas antiguas sin estado; un usuario no', async () => {
+  await env.withSecurityRulesDisabled(async (ctx) => {
+    await setDoc(doc(ctx.firestore(), 'reviews/OLD1'), { name: 'Ana', service: 'Capital', comment: 'Bien', ts: new Date() });
+  });
+  await assertSucceeds(getDocs(collection(admin(), 'reviews')));
+  await assertFails(getDoc(doc(alice(), 'reviews/OLD1')));
+});

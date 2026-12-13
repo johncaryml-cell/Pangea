@@ -10,7 +10,7 @@
     {
       "source": "functions",
       "codebase": "default",
-      "ignore": ["node_modules", ".git", "*.local", "firebase-debug.log"]
+      "ignore": ["node_modules", ".git", "test", "*.local", "firebase-debug.log"]
     }
   ]
 }

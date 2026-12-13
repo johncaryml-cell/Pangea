@@ -377,3 +377,127 @@ test('guessServiceId reconoce los servicios del texto libre antiguo', () => {
     'venta de cuenta th16': 'cuentas', 'Skins y runas': 'items', 'Bot para donar': 'bot_donaciones', 'Clan nivel 20': 'clanes', 'Diseño de base TH12': 'bases_th', '': null, 'Excelente': null };
   for (const [t, id] of Object.entries(cases)) assert.equal(guessServiceId(t), id, t);
 });
+
+/* ══════════ Reglas de recompensa adicionales ══════════ */
+test('una 4.ª reseña NO genera otro cupón mientras haya uno activo; queda guardada', async () => {
+  const u = F.addUser('u1'); const a = F.addUser('boss', { admin: true });
+  for (const s of ['capital', 'capital', 'items']) await approve(a, (await submit(u, 'u1', s)).reviewId);
+  const r4 = await submit(u, 'u1', 'murallas');
+  const res = await approve(a, r4.reviewId);
+  assert.equal(res.couponCode, null);
+  assert.equal(res.rewardQueued, true);
+  assert.equal(F.state.docs.get('reviews/' + r4.reviewId).couponId, null, 'sigue disponible para el próximo cupón');
+  assert.equal([...F.state.docs.keys()].filter(k => k.startsWith('coupons/')).length, 1);
+});
+
+test('al usar el cupón con solo 2 reseñas guardadas no se emite otro', async () => {
+  const u = F.addUser('u1'); const a = F.addUser('boss', { admin: true });
+  let first = null;
+  for (const s of ['capital', 'items', 'clanes']) first = (await approve(a, (await submit(u, 'u1', s)).reviewId)).couponCode || first;
+  for (const s of ['items', 'items']) await approve(a, (await submit(u, 'u1', s)).reviewId);
+  const red = await fn.redeemCoupon(F.req(a, { code: first }));
+  assert.equal(red.nextCoupon, null);
+  F.state.docs.delete('rateLimits/review_u1');
+  const r = await approve(a, (await submit(u, 'u1', 'capital')).reviewId);
+  assert.ok(r.couponCode, 'la 3.ª reseña guardada genera el cupón');
+});
+
+test('cuando el cupón activo CADUCA, las reseñas guardadas generan el siguiente', async () => {
+  const u = F.addUser('u1'); const a = F.addUser('boss', { admin: true });
+  let first = null;
+  for (const s of ['capital', 'capital', 'capital']) first = (await approve(a, (await submit(u, 'u1', s)).reviewId)).couponCode || first;
+  F.state.docs.delete('rateLimits/review_u1');
+  for (const s of ['items', 'items', 'items']) await approve(a, (await submit(u, 'u1', s)).reviewId);
+  const doc = F.state.docs.get('coupons/' + first);
+  F.state.docs.set('coupons/' + first, { ...doc, expiresAt: F.Timestamp.fromMillis(Date.now() - 1000) });
+  await fn.expireCoupons();
+  assert.equal(F.state.docs.get('coupons/' + first).status, 'expired');
+  const coupons = [...F.state.docs.entries()].filter(([p]) => p.startsWith('coupons/')).map(([, d]) => d);
+  assert.equal(coupons.length, 2);
+  assert.equal(coupons.filter(c => c.status === 'available' && c.issuer === 'system:afterExpire').length, 1);
+});
+
+test('aprobaciones simultáneas no generan dos cupones ni cuentan una reseña dos veces', async () => {
+  const u = F.addUser('u1'); const a = F.addUser('boss', { admin: true });
+  const ids = [];
+  for (let i = 0; i < 5; i++) ids.push((await submit(u, 'u1', 'capital')).reviewId);
+  const res = await Promise.all(ids.map(id => approve(a, id)));
+  assert.equal(res.filter(r => r.couponCode).length, 1);
+  const c = [...F.state.docs.entries()].filter(([p]) => p.startsWith('coupons/'));
+  assert.equal(c.length, 1);
+  assert.equal(new Set(c[0][1].sourceReviewIds).size, 3);
+  const marked = ids.filter(id => F.state.docs.get('reviews/' + id).couponId);
+  assert.equal(marked.length, 3);
+});
+
+test('abrir WhatsApp o copiar el código no consume el cupón (solo redeemCoupon lo hace)', async () => {
+  const u = F.addUser('u1'); const a = F.addUser('boss', { admin: true });
+  let code = null;
+  for (const s of ['capital', 'capital', 'capital']) code = (await approve(a, (await submit(u, 'u1', s)).reviewId)).couponCode || code;
+  // El navegador del cliente no tiene ninguna función para cambiar el cupón: solo puede leerlo.
+  await rejectsWith(fn.redeemCoupon(F.req(u, { code })), 'permission-denied');
+  assert.equal(F.state.docs.get('coupons/' + code).status, 'available');
+});
+
+/* ══════════ Auditoría: casos corregidos ══════════ */
+test('si la aprobación falla (rechazada a la vez por otro admin), la copia pública de la prueba se elimina', async () => {
+  const u = F.addUser('u1'); const a = F.addUser('boss', { admin: true }); const a2 = F.addUser('boss2', { admin: true });
+  const r = await submit(u, 'u1', 'capital');
+  const proof = F.state.docs.get('reviews/' + r.reviewId).imagePath;
+  const [rej, app] = await Promise.allSettled([
+    fn.rejectReview(F.req(a2, { reviewId: r.reviewId, reason: 'Prueba no válida' })),
+    approve(a, r.reviewId)
+  ]);
+  assert.equal(rej.status, 'fulfilled');
+  assert.equal(app.status, 'rejected');
+  assert.equal(F.state.docs.get('reviews/' + r.reviewId).status, 'rejected');
+  assert.equal(F.state.files.has(`publicReviews/${r.reviewId}.png`), false, 'no queda imagen pública huérfana');
+  assert.ok(F.state.files.has(proof), 'la prueba privada se conserva');
+  assert.equal(F.state.docs.has('publicReviews/' + r.reviewId), false);
+});
+
+test('dos admins aprueban a la vez: una aprobación gana y la imagen pública se conserva', async () => {
+  const u = F.addUser('u1'); const a = F.addUser('boss', { admin: true }); const a2 = F.addUser('boss2', { admin: true });
+  const r = await submit(u, 'u1', 'capital');
+  const res = await Promise.allSettled([approve(a, r.reviewId), approve(a2, r.reviewId)]);
+  assert.equal(res.filter(x => x.status === 'fulfilled').length, 1);
+  assert.ok(F.state.files.has(`publicReviews/${r.reviewId}.png`));
+  assert.ok(F.state.docs.has('publicReviews/' + r.reviewId));
+});
+
+test('llamadas sin sesión no escriben nada en Firestore', async () => {
+  const before = F.state.docs.size;
+  for (let i = 0; i < 20; i++) await rejectsWith(fn.verifyCoupon(F.req(null, { code: 'CS-AAAA-BBBB-CCCC' })), 'unauthenticated');
+  assert.equal(F.state.docs.size, before);
+});
+
+test('legacy: retirar una reseña antigua publicada no borra su imagen original', async () => {
+  const a = F.addUser('boss', { admin: true });
+  const url = 'https://firebasestorage.googleapis.com/v0/b/x/o/reviews_images%2Fold.jpg?alt=media';
+  F.state.files.set('reviews_images/old.jpg', { buf: Buffer.alloc(2000), meta: { contentType: 'image/jpeg' } });
+  putLegacy('OLD9', { name: 'Eva', service: 'Capital', comment: 'Bien', imageUrl: url });
+  await approve(a, 'OLD9');
+  await fn.rejectReview(F.req(a, { reviewId: 'OLD9', reason: 'Retirada por revisión' }));
+  assert.ok(F.state.files.has('reviews_images/old.jpg'), 'la imagen original sigue en Storage');
+  assert.equal(F.state.docs.get('reviews/OLD9').imageUrl, url);
+  assert.equal(F.state.docs.get('reviews/OLD9').comment, 'Bien');
+});
+
+test('legacy: las reseñas antiguas no se aprueban solas al consultarlas ni al aprobar otras', async () => {
+  const u = F.addUser('u1'); const a = F.addUser('boss', { admin: true });
+  putLegacy('OLD10', { name: 'Leo', service: 'Muros', comment: 'Ok' });
+  for (const s of ['capital', 'capital', 'capital']) await approve(a, (await submit(u, 'u1', s)).reviewId);
+  await fn.verifyCoupon(F.req(a, { code: 'CS-ZZZZ-ZZZZ-ZZZZ' }));
+  const d = F.state.docs.get('reviews/OLD10');
+  assert.equal(d.status, undefined, 'sigue sin estado (pendiente de revisión)');
+  assert.equal(F.state.docs.has('publicReviews/OLD10'), false);
+});
+
+test('las 3 reseñas de un cupón deben ser del mismo usuario: reseñas de otros no cuentan', async () => {
+  const u1 = F.addUser('u1'); const u2 = F.addUser('u2'); const a = F.addUser('boss', { admin: true });
+  await approve(a, (await submit(u1, 'u1', 'capital')).reviewId);
+  await approve(a, (await submit(u1, 'u1', 'capital')).reviewId);
+  const r = await approve(a, (await submit(u2, 'u2', 'capital')).reviewId);
+  assert.equal(r.couponCode, null);
+  assert.equal([...F.state.docs.keys()].filter(k => k.startsWith('coupons/')).length, 0);
+});

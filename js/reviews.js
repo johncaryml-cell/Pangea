@@ -138,8 +138,9 @@ function setFile(file) {
   err.textContent = '';
   if (!file) return;
   if (!TYPES[file.type]) { err.textContent = 'Formato no válido. Usa JPG, PNG, WEBP o GIF.'; return; }
-  if (file.size > MAX_BYTES) { err.textContent = 'La imagen supera 5 MB.'; return; }
-  if (file.size < MIN_BYTES) { err.textContent = 'La imagen es demasiado pequeña.'; return; }
+  // Mismos límites que storage.rules (1 KB < tamaño < 5 MB) para no provocar errores genéricos al subir
+  if (file.size >= MAX_BYTES) { err.textContent = 'La imagen debe pesar menos de 5 MB.'; return; }
+  if (file.size <= MIN_BYTES) { err.textContent = 'La imagen es demasiado pequeña (mínimo 1 KB).'; return; }
   pendingFile = file;
   const url = URL.createObjectURL(file);
   zone.classList.add('has-file');

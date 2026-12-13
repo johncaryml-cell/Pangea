@@ -229,7 +229,9 @@ async function saveName() {
 async function uploadPhoto(file) {
   if (!file) return;
   if (!/^image\/(jpeg|png|webp|gif)$/.test(file.type)) { toast('Usa una imagen JPG, PNG, WEBP o GIF.', 'err'); return; }
-  if (file.size > 2 * 1024 * 1024) { toast('La foto debe pesar menos de 2 MB.', 'err'); return; }
+  // Mismos límites que storage.rules (1 KB < tamaño < 2 MB)
+  if (file.size >= 2 * 1024 * 1024) { toast('La foto debe pesar menos de 2 MB.', 'err'); return; }
+  if (file.size <= 1024) { toast('La foto es demasiado pequeña (mínimo 1 KB).', 'err'); return; }
   const photoEl = document.getElementById('pf-photo');
   photoEl.style.opacity = '.5';
   try {

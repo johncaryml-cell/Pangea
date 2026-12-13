@@ -82,7 +82,9 @@ function couponEventDoc(code, type, actor, details = {}) {
  */
 async function verifyCaller(req, { admin = false, action } = {}) {
   if (!req.auth || !req.auth.uid) {
-    await logSecurity('unauthenticated_call', req, { action });
+    // Sin sesión no se escribe en Firestore (evita que un anónimo genere escrituras ilimitadas);
+    // queda en Cloud Logging.
+    logger.warn('Llamada sin sesión rechazada', { action, ip: reqIp(req) });
     throw new HttpsError('unauthenticated', 'Debes iniciar sesión.');
   }
   let token = req.auth.token;
@@ -398,69 +400,82 @@ exports.approveReview = onCall({ ...CALL_OPTS, secrets: [COUPON_SECRET] }, async
   }
 
   const secret = COUPON_SECRET.value();
-  const result = await db.runTransaction(async (tx) => {
-    // ── Lecturas ──
-    const snap = await tx.get(reviewRef);
-    const r = snap.data();
-    const v = legacyView(r);
-    if (v.status !== 'pending') throw new HttpsError('failed-precondition', 'La reseña ya fue moderada.');
+  let result;
+  try {
+    result = await db.runTransaction(async (tx) => {
+      // ── Lecturas ──
+      const snap = await tx.get(reviewRef);
+      const r = snap.data();
+      const v = legacyView(r);
+      if (v.status !== 'pending') throw new HttpsError('failed-precondition', 'La reseña ya fue moderada.');
 
-    // Las reseñas antiguas nunca cuentan para cupones (no tienen dueño ni prueba verificados)
-    let eligible = !v.legacy && typeof r.uid === 'string' && !!r.imageHash &&
-                   !(r.flags && (r.flags.duplicateImageOf || r.flags.duplicateTextOf));
-    let plan = null;
+      // Las reseñas antiguas nunca cuentan para cupones (no tienen dueño ni prueba verificados)
+      let eligible = !v.legacy && typeof r.uid === 'string' && !!r.imageHash &&
+                     !(r.flags && (r.flags.duplicateImageOf || r.flags.duplicateTextOf));
+      let plan = null;
 
-    if (eligible) {
-      const dup = await tx.get(db.collection('reviews')
-        .where('imageHash', '==', r.imageHash).where('status', '==', 'approved').limit(1));
-      if (!dup.empty) eligible = false;
+      if (eligible) {
+        const dup = await tx.get(db.collection('reviews')
+          .where('imageHash', '==', r.imageHash).where('status', '==', 'approved').limit(1));
+        if (!dup.empty) eligible = false;
+      }
+      if (eligible) {
+        plan = await planReward(tx, r.uid, { id: reviewId, ...r, status: 'approved', rewardEligible: true, couponId: null, moderatedAt: Date.now() });
+      }
+
+      // ── Escrituras ──
+      // update() solo AÑADE los campos de moderación: name, service, comment, imageUrl y ts originales se conservan.
+      tx.update(reviewRef, {
+        ...(v.legacy ? { legacy: true } : {}),
+        ...(v.legacy && !r.createdAt ? { createdAt: r.ts || FieldValue.serverTimestamp() } : {}), // fecha original, para que aparezca en las listas del panel
+        status: 'approved',
+        rewardEligible: eligible,
+        publicImage: !!(publicImagePath || publicImageUrl),
+        moderatedAt: FieldValue.serverTimestamp(),
+        moderatedBy: caller.uid,
+        moderatedByEmail: caller.email,
+        updatedAt: FieldValue.serverTimestamp()
+      });
+      tx.set(db.collection('publicReviews').doc(reviewId), {   // mismo id que el documento original: no se duplica
+        authorName: v.authorName,
+        avatarUrl,
+        serviceId: v.serviceId || null,
+        serviceName: v.serviceName || (SERVICES[v.serviceId] || 'Servicio'),
+        serviceDescription: v.serviceDescription,
+        opinion: v.opinion,
+        imagePath: publicImagePath,
+        imageUrl: publicImageUrl,
+        legacy: v.legacy,
+        createdAt: v.createdAt || FieldValue.serverTimestamp(),
+        approvedAt: FieldValue.serverTimestamp()
+      });
+
+      const couponCode = applyReward(tx, plan, {
+        uid: r.uid, ownerName, ownerEmail, secret, issuer: 'system:approveReview',
+        details: { triggeredByReview: reviewId, approvedBy: caller.uid }
+      });
+
+      tx.set(db.collection('adminLogs').doc(), adminLogDoc(caller, 'review.approve', reviewId, {
+        rewardEligible: eligible, couponCode, publishImage, legacy: v.legacy
+      }));
+      return {
+        couponCode,
+        rewardEligible: eligible,
+        approvedCount: plan ? plan.eligibleCount : 0,          // reseñas aprobadas guardadas antes de emitir
+        rewardQueued: !!(plan && plan.blockedByActiveCoupon)   // tiene un cupón activo: se guardan para el siguiente
+      };
+    });
+  } catch (e) {
+    // Si la aprobación no se completó, se retira la copia pública de la imagen para no exponer
+    // la prueba privada. Si otro administrador la aprobó a la vez, la copia se conserva (es la suya).
+    if (publicImagePath) {
+      const now = await reviewRef.get().catch(() => null);
+      if (!now || !now.exists || now.get('status') !== 'approved') {
+        await bucket.file(publicImagePath).delete().catch(() => {});
+      }
     }
-    if (eligible) {
-      plan = await planReward(tx, r.uid, { id: reviewId, ...r, status: 'approved', rewardEligible: true, couponId: null, moderatedAt: Date.now() });
-    }
-
-    // ── Escrituras ──
-    // update() solo AÑADE los campos de moderación: name, service, comment, imageUrl y ts originales se conservan.
-    tx.update(reviewRef, {
-      ...(v.legacy ? { legacy: true } : {}),
-      ...(v.legacy && !r.createdAt ? { createdAt: r.ts || FieldValue.serverTimestamp() } : {}), // fecha original, para que aparezca en las listas del panel
-      status: 'approved',
-      rewardEligible: eligible,
-      publicImage: !!(publicImagePath || publicImageUrl),
-      moderatedAt: FieldValue.serverTimestamp(),
-      moderatedBy: caller.uid,
-      moderatedByEmail: caller.email,
-      updatedAt: FieldValue.serverTimestamp()
-    });
-    tx.set(db.collection('publicReviews').doc(reviewId), {   // mismo id que el documento original: no se duplica
-      authorName: v.authorName,
-      avatarUrl,
-      serviceId: v.serviceId || null,
-      serviceName: v.serviceName || (SERVICES[v.serviceId] || 'Servicio'),
-      serviceDescription: v.serviceDescription,
-      opinion: v.opinion,
-      imagePath: publicImagePath,
-      imageUrl: publicImageUrl,
-      legacy: v.legacy,
-      createdAt: v.createdAt || FieldValue.serverTimestamp(),
-      approvedAt: FieldValue.serverTimestamp()
-    });
-
-    const couponCode = applyReward(tx, plan, {
-      uid: r.uid, ownerName, ownerEmail, secret, issuer: 'system:approveReview',
-      details: { triggeredByReview: reviewId, approvedBy: caller.uid }
-    });
-
-    tx.set(db.collection('adminLogs').doc(), adminLogDoc(caller, 'review.approve', reviewId, {
-      rewardEligible: eligible, couponCode, publishImage, legacy: v.legacy
-    }));
-    return {
-      couponCode,
-      rewardEligible: eligible,
-      approvedCount: plan ? plan.eligibleCount : 0,          // reseñas aprobadas guardadas antes de emitir
-      rewardQueued: !!(plan && plan.blockedByActiveCoupon)   // tiene un cupón activo: se guardan para el siguiente
-    };
-  });
+    throw e;
+  }
 
   return { ok: true, reviewId, ...result };
 });

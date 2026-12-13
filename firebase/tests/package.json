@@ -2,6 +2,7 @@
   "name": "clash-services-rules-tests",
   "private": true,
   "type": "module",
+  "description": "Pruebas de firestore.rules y storage.rules con el emulador oficial (opcional, no se despliega).",
   "scripts": {
     "test": "firebase emulators:exec --only firestore,storage --project demo-clash \"node --test rules.test.mjs\""
   },
