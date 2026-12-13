@@ -90,11 +90,14 @@ function renderReviewsPanel() {
   const p = document.getElementById('adm-reviews');
   p.innerHTML = `
     <div class="admin-toolbar">
-      ${[['pending', '⏳ Pendientes'], ['approved', '✅ Publicadas'], ['rejected', '✖ Rechazadas']].map(([v, l]) =>
-        `<button class="chip-btn ${reviewFilter === v ? 'active' : ''}" data-act="rf" data-v="${v}">${l}</button>`).join('')}
+      ${[['pending', '⏳ Pendientes'], ['legacy', '📦 Antiguas sin revisar'], ['approved', '✅ Publicadas'], ['rejected', '✖ Rechazadas']].map(([v, l]) =>
+        `<button class="chip-btn ${reviewFilter === v ? 'active' : ''}" data-act="rf" data-v="${v}">${l}${v === 'legacy' ? ' <span id="adm-legacy-n"></span>' : ''}</button>`).join('')}
     </div>
+    <div id="adm-review-summary"></div>
     <div id="adm-review-list"><div class="skeleton"></div></div>`;
   if (unsubReviews) unsubReviews();
+  if (reviewFilter === 'legacy') { unsubReviews = watchLegacyReviews(); return; }
+  refreshLegacyCount();
   unsubReviews = onSnapshot(
     query(collection(db, 'reviews'), where('status', '==', reviewFilter), orderBy('createdAt', 'desc'), limit(50)),
     snap => {
@@ -109,22 +112,80 @@ function renderReviewsPanel() {
   );
 }
 
-function adminReviewCard(r) {
+/* ── Reseñas del sistema anterior (index1.html) ──
+   Documentos de "reviews" con { name, service, comment, imageUrl, ts } y SIN "status".
+   No se pueden consultar con where('status'), así que se lee la colección (solo lectura,
+   permitido al admin por las reglas) y se filtran aquí. No se escribe nada. */
+const isLegacyUnreviewed = (r) => r.status === undefined || r.status === null;
+
+function watchLegacyReviews() {
+  return onSnapshot(collection(db, 'reviews'), snap => {
+    const list = document.getElementById('adm-review-list');
+    const sum = document.getElementById('adm-review-summary');
+    if (!list) return;
+    const legacy = snap.docs.map(d => ({ id: d.id, ...d.data() })).filter(isLegacyUnreviewed)
+      .sort((a, b) => (toMillis(b.ts || b.createdAt) || 0) - (toMillis(a.ts || a.createdAt) || 0));
+    const withImg = legacy.filter(r => r.imageUrl).length;
+    const counter = document.getElementById('adm-legacy-n');
+    if (counter) counter.textContent = `(${legacy.length})`;
+    sum.innerHTML = `<div class="flag-note" style="color:var(--text);background:#f5c51810;border-color:#f5c51855">
+      📦 <b>${legacy.length}</b> reseña(s) antigua(s) sin revisar en la colección <code>reviews</code> (de ${snap.size} documentos en total) ·
+      🖼️ ${withImg} con imagen · ⚠️ ${legacy.length - withImg} sin imagen de prueba (revisión manual).
+      Se muestran tal como están guardadas; nada se modifica hasta que apruebes o rechaces.</div>`;
+    list.innerHTML = legacy.length ? legacy.map(adminReviewCard).join('')
+      : '<p class="rv-empty">No hay reseñas antiguas pendientes de revisión.</p>';
+  }, err => { document.getElementById('adm-review-list').innerHTML = `<p class="form-error">${escapeHtml(err.message)}</p>`; });
+}
+
+/** Contador de antiguas sin revisar en el chip (una sola lectura por sesión). */
+let legacyCount = null;
+async function refreshLegacyCount() {
+  try {
+    if (legacyCount === null) {
+      const snap = await getDocs(collection(db, 'reviews'));
+      legacyCount = snap.docs.filter(d => isLegacyUnreviewed(d.data())).length;
+    }
+    const el = document.getElementById('adm-legacy-n');
+    if (el) el.textContent = `(${legacyCount})`;
+  } catch (e) { console.warn('No se pudo contar las reseñas antiguas', e); }
+}
+
+/** Une el formato nuevo y el antiguo sin cambiar los datos guardados. */
+function reviewView(r) {
+  const unreviewed = isLegacyUnreviewed(r);
+  return {
+    ...r,
+    legacy: !!r.legacy || unreviewed,
+    unreviewed,
+    status: unreviewed ? 'pending' : r.status,
+    authorName: r.authorName || r.name || '(sin nombre)',
+    opinion: r.opinion || r.comment || '',
+    serviceName: r.serviceName || r.service || '',
+    createdAt: r.createdAt || r.ts || null
+  };
+}
+
+function adminReviewCard(raw) {
+  const r = reviewView(raw);
   const img = r.imagePath
     ? `<img class="proof" data-path="${escapeHtml(r.imagePath)}" alt="Prueba" data-zoom>`
     : (r.imageUrl ? `<img class="proof" src="${escapeHtml(r.imageUrl)}" alt="Prueba" data-zoom>` : '<div class="rv-empty">Sin imagen</div>');
   const flags = [];
   if (r.flags && r.flags.duplicateImageOf) flags.push(`⚠️ La misma imagen ya se usó en otra reseña (${escapeHtml(r.flags.duplicateImageOf)}). Si la apruebas, NO contará para cupones.`);
   if (r.flags && r.flags.duplicateTextOf) flags.push(`⚠️ Opinión idéntica a otra reseña (${escapeHtml(r.flags.duplicateTextOf)}). Si la apruebas, NO contará para cupones.`);
-  if (r.legacy) flags.push('ℹ️ Reseña del sistema anterior: sin dueño verificado, nunca cuenta para cupones.');
+  if (r.legacy) flags.push('📦 Reseña del sistema anterior: sin dueño verificado, nunca cuenta para cupones.');
+  if (r.legacy && !r.imagePath && !r.imageUrl) flags.push('⚠️ Registro antiguo SIN imagen de prueba: necesita revisión manual. Si la apruebas se publicará sin imagen.');
+  if (r.legacy && !r.serviceName) flags.push('⚠️ Registro antiguo sin servicio indicado: aparecerá en «Otros servicios».');
+  if (r.legacy && !r.opinion) flags.push('⚠️ Registro antiguo sin comentario.');
   return `
     <div class="adm-card ${r.flagged ? 'flagged' : ''}">
       <div>${img}</div>
       <div>
-        <h4>${escapeHtml(r.authorName)} · <span style="color:var(--gold)">${escapeHtml(r.serviceName || r.serviceId || '')}</span></h4>
+        <h4>${escapeHtml(r.authorName)} · <span style="color:var(--gold)">${escapeHtml(r.serviceName || r.serviceId || 'Servicio no indicado')}</span>
+          ${r.unreviewed ? '<span class="st st-pending" style="margin-left:6px">⏳ Pendiente de verificación</span>' : ''}</h4>
         <div class="adm-kv">
           Usuario: <b>${escapeHtml(r.userEmail || '—')}</b> · uid <span class="mono">${escapeHtml(r.uid || '—')}</span><br>
-          Enviada: <b>${fmtDate(r.createdAt, true)}</b> · ID <span class="mono">${escapeHtml(r.id)}</span>
+          Enviada: <b>${fmtDate(r.createdAt, true)}</b> · ID original <span class="mono">${escapeHtml(r.id)}</span>
           ${r.moderatedAt ? `<br>Moderada: <b>${fmtDate(r.moderatedAt, true)}</b> por ${escapeHtml(r.moderatedByEmail || r.moderatedBy || '')}` : ''}
           ${r.couponId ? `<br>🎟️ Usada para el cupón <b class="mono">${escapeHtml(r.couponId)}</b>` : ''}
           ${r.status === 'approved' ? `<br>¿Cuenta para recompensas? <b>${r.rewardEligible ? 'Sí' : 'No'}</b>` : ''}
@@ -135,7 +196,7 @@ function adminReviewCard(r) {
         <div class="adm-kv">Opinión:</div><div class="adm-text">${escapeHtml(r.opinion)}</div>
         <div class="adm-actions">
           ${r.status === 'pending' ? `
-            <label class="adm-check"><input type="checkbox" id="pub-${escapeHtml(r.id)}" checked> Publicar la imagen de prueba</label>
+            ${r.imagePath || r.imageUrl ? `<label class="adm-check"><input type="checkbox" id="pub-${escapeHtml(r.id)}" checked> Publicar la imagen de prueba</label>` : ''}
             <button class="cs-btn cs-btn-ok cs-btn-sm" data-act="approve" data-id="${escapeHtml(r.id)}">✅ Aprobar</button>
             <button class="cs-btn cs-btn-danger cs-btn-sm" data-act="reject" data-id="${escapeHtml(r.id)}">✖ Rechazar</button>` : ''}
           ${r.status === 'approved' && !r.couponId ? `<button class="cs-btn cs-btn-ghost cs-btn-sm" data-act="unpublish" data-id="${escapeHtml(r.id)}">Retirar publicación</button>` : ''}
@@ -149,6 +210,7 @@ async function approve(id, btn) {
   busy(btn, true);
   try {
     const res = await callFn('approveReview', { reviewId: id, publishImage });
+    legacyCount = null;
     if (res.couponCode) toast(`✅ Reseña aprobada. 🎟️ El usuario completó 3 servicios: cupón ${res.couponCode} generado.`, 'ok', 9000);
     else toast(res.rewardEligible ? '✅ Reseña aprobada y publicada.' : '✅ Reseña publicada (no cuenta para recompensas).', 'ok');
   } catch (e) { toast(fnErrorMessage(e), 'err'); busy(btn, false); }
@@ -163,7 +225,7 @@ async function reject(id, btn, unpublish) {
   });
   if (!reason) return;
   busy(btn, true);
-  try { await callFn('rejectReview', { reviewId: id, reason }); toast('Reseña rechazada.', 'info'); }
+  try { await callFn('rejectReview', { reviewId: id, reason }); legacyCount = null; toast('Reseña rechazada.', 'info'); }
   catch (e) { toast(fnErrorMessage(e), 'err'); busy(btn, false); }
 }
 
