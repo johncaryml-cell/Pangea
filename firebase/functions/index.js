@@ -631,8 +631,7 @@ exports.deleteReview = onCall(CALL_OPTS, async (req) => {
     if (pub.exists) tx.delete(publicRef);
     tx.set(tombRef, {
       reviewId,
-      uid: norm(r.uid),
-      userEmail: norm(r.userEmail),
+      uid: norm(r.uid),            // sin correo del cliente: el uid basta para localizarlo (minimización de datos)
       authorName: v.authorName,
       serviceId: v.serviceId || null,
       serviceName: v.serviceName || null,

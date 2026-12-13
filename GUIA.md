@@ -180,7 +180,7 @@ cd firebase/functions && npm install && npm test
 cd firebase/tests && npm install && npm install --no-save firebase-tools && npx firebase emulators:exec --only firestore,storage --project demo-clash "node --test rules.test.mjs"
 ```
 
-- `firebase/functions/test/*.test.js`: 94 pruebas. Las de flujo usan un **simulador** de Firestore/Storage/Auth (`fake-firebase.js`), no Firebase real.
+- `firebase/functions/test/*.test.js`: 95 pruebas. Las de flujo usan un **simulador** de Firestore/Storage/Auth (`fake-firebase.js`), no Firebase real.
 - `firebase/tests/rules.test.mjs`: 29 pruebas contra el **emulador oficial** de Firebase (proyecto de prueba `demo-clash`, sin conexión a producción).
 - `firebase/.firebaserc` fija el proyecto por defecto (`pangea-clasharch`). Aun así, indica siempre `--project pangea-clasharch` al desplegar.
 
